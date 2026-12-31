@@ -5,9 +5,10 @@ Endpoints for managing Universal API Contracts (UAC) and their protocol bindings
 The Protocol Switcher UI uses these endpoints to enable/disable bindings.
 """
 
+import asyncio
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -39,6 +40,7 @@ from src.schemas.contract import (
     ContractUpdate,
     ContractVersionsResponse,
     ContractVersionSummary,
+    DeleteContractResponse,
     DeprecateContractRequest,
     DisableBindingResponse,
     EnableBindingRequest,
@@ -56,6 +58,7 @@ from src.services.credential_resolver import (
     AgentManagedGatewayError,
     create_adapter_with_credentials,
 )
+from src.services.gateway_overview_service import GatewayOverviewService
 from src.services.uac_tool_generator import ToolNameError, UacToolGenerator
 from src.services.uac_transformer import fetch_contract_spec
 
@@ -63,6 +66,8 @@ logger = get_logger(__name__)
 
 router = APIRouter(prefix="/v1/tenants/{tenant_id}/contracts", tags=["Contracts"])
 require_contract_writer = require_role(["tenant-admin", "cpi-admin"])
+
+_GATEWAY_READ_TIMEOUT_SECONDS = 5
 
 
 # ============ Helper Functions ============
@@ -413,14 +418,60 @@ async def update_contract(
     return _contract_to_response(contract, bindings)
 
 
-@router.delete("/{contract_id}", status_code=204)
+async def _gateway_state(gateway: GatewayInstance, tenant_id: str, name: str) -> str:
+    """Read, without changing anything, whether a gateway serves a contract."""
+    try:
+        async with asyncio.timeout(_GATEWAY_READ_TIMEOUT_SECONDS):
+            adapter = await create_adapter_with_credentials(
+                gateway.gateway_type.value,
+                gateway.base_url,
+                gateway.auth_config,
+                source=gateway.source,
+                gateway_name=gateway.name,
+                deployment_mode=gateway.deployment_mode,
+                topology=gateway.topology,
+            )
+            await adapter.connect()
+            try:
+                return "served" if await adapter.serves_contract(tenant_id, name) else "not_found"
+            finally:
+                await adapter.disconnect()
+    except Exception as exc:
+        # An error of the HTTP client can quote the admin token.
+        reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+        logger.warning("Contracts of the gateway not read", gateway=gateway.name, reason=reason)
+    return "not_checked"
+
+
+async def _gateway_states(db: AsyncSession, user: User, tenant_id: str, name: str) -> dict[str, str]:
+    """Check the STOA gateways that the caller may see, whatever their last known status."""
+    result = await db.execute(
+        select(GatewayInstance).where(
+            GatewayInstance.gateway_type.in_([t for t in GatewayType if t.value.startswith("stoa")]),
+            GatewayInstance.deleted_at.is_(None),
+            or_(GatewayInstance.tenant_id == tenant_id, GatewayInstance.tenant_id.is_(None)),
+        )
+    )
+    gateways = [
+        gateway
+        for gateway in result.scalars().all()
+        if "cpi-admin" in user.roles or GatewayOverviewService.visible_to_tenant(gateway, tenant_id)
+    ]
+    states = await asyncio.gather(*(_gateway_state(gateway, tenant_id, name) for gateway in gateways))
+    return {gateway.name: state for gateway, state in zip(gateways, states, strict=True)}
+
+
+@router.delete("/{contract_id}", response_model=DeleteContractResponse)
 async def delete_contract(
     tenant_id: str,
     contract_id: uuid.UUID,
     user: User = Depends(require_contract_writer),
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete a contract and all its bindings."""
+    """Delete a contract and all its bindings, and tell in `gateways` where it is still served.
+
+    Nothing is deleted on the gateways: the control plane cannot prove that it published what they serve.
+    """
     if not _has_tenant_access(user, tenant_id):
         raise HTTPException(status_code=403, detail="Access denied to this tenant")
 
@@ -429,6 +480,9 @@ async def delete_contract(
 
     if not contract:
         raise HTTPException(status_code=404, detail="Contract not found")
+
+    name = contract.name
+    gateways = await _gateway_states(db, user, tenant_id, name)
 
     await db.delete(contract)  # Cascade deletes bindings
 
@@ -440,7 +494,10 @@ async def delete_contract(
         contract_id=str(contract_id),
         tenant_id=tenant_id,
         user_id=user.id,
+        gateways=gateways,
     )
+
+    return DeleteContractResponse(id=contract_id, name=name, gateways=gateways)
 
 
 # ============ Publish Endpoint ============
@@ -804,8 +861,10 @@ async def enable_binding(
     await db.flush()
 
     # --- Best-effort UAC gateway dispatch ---
-    # Deploy the contract to all online STOA gateways.  Failures are non-blocking:
-    # the binding is already committed to the DB; generation_error stores the reason.
+    # Only dispatch to online STOA gateways visible to the contract's tenant.
+    # Dispatch failures leave the binding enabled and populate generation_error.
+    # The gateway replaces the whole contract, so sending one without endpoints would
+    # erase those it already serves, for example a contract published with stoactl.
     _stoa_types = [
         GatewayType.STOA,
         GatewayType.STOA_EDGE_MCP,
@@ -839,6 +898,8 @@ async def enable_binding(
 
     dispatch_errors: list[str] = []
     for gw in gateways:
+        if not GatewayOverviewService.visible_to_tenant(gw, cast(str, contract.tenant_id)):
+            continue
         try:
             adapter = await create_adapter_with_credentials(
                 gw.gateway_type.value,
@@ -847,6 +908,11 @@ async def enable_binding(
                 source=gw.source,
                 gateway_name=gw.name,
             )
+            if not contract_spec["endpoints"]:
+                dispatch_errors.append(
+                    f"{gw.name}: contract not sent, the control plane has no endpoint to publish for it"
+                )
+                continue
             await adapter.connect()
             result = await adapter.deploy_contract(contract_spec)
             if not result.success:

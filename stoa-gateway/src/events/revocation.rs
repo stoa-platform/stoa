@@ -104,7 +104,7 @@ mod tests {
     async fn control_plane(lookups: u64, delay: u64) -> MockServer {
         let server = MockServer::start().await;
         let accepted = json!({"valid": true, "tenant_id": "demo", "api_id": "orders",
-            "oauth_client_id": "caller", "subscription_id": "sub", "expires_at": null});
+            "oauth_client_id": "caller", "security_profile": "oauth2_public", "subscription_id": "sub", "expires_at": null});
         let accepted = ResponseTemplate::new(200).set_body_json(accepted);
         let validation = || Mock::given(path_regex("validate-(subscription|key)$"));
         validation()
@@ -144,7 +144,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_masked_revocation_still_names_its_tenant() {
+    fn regression_cab3316_masked_revocation_still_names_its_tenant() {
         for event in [REVOKED, &suspended()] {
             assert_eq!(revoked_tenant(event.as_bytes()).as_deref(), Some("demo"));
         }
@@ -156,7 +156,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regression_announced_revocation_applies_before_the_cache_ttl() {
+    async fn regression_cab3316_announced_revocation_applies_before_the_cache_ttl() {
         let control_plane = control_plane(4, 0).await;
         let gateway = gateway(&control_plane, "");
         // (announced tenant, still accepted, control plane requests so far)
@@ -178,7 +178,7 @@ mod tests {
     /// The control plane may read a subscription just before its revocation and
     /// answer just after the announcement.
     #[tokio::test]
-    async fn regression_calls_after_a_revocation_ignore_earlier_lookups() {
+    async fn regression_cab3316_calls_after_a_revocation_ignore_earlier_lookups() {
         let control_plane = control_plane(2, 300).await;
         let gateway = gateway(&control_plane, "");
         let announced = async {
@@ -222,12 +222,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn regression_every_gateway_applies_an_announced_revocation() {
+    async fn regression_cab3316_every_gateway_applies_an_announced_revocation() {
         assert_every_gateway_applies(REVOKED).await;
     }
 
     #[tokio::test]
-    async fn regression_announced_suspension_applies_before_the_cache_ttl() {
+    async fn regression_cab3316_announced_suspension_applies_before_the_cache_ttl() {
         assert_every_gateway_applies(&suspended()).await;
     }
 }

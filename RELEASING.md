@@ -45,15 +45,107 @@ requests are never released individually.
    git push origin vX.Y.0
    ```
 
-3. The `v*` tag triggers the Release workflow, which creates the GitHub
-   Release, and the Docker publish workflow, which builds, signs and pushes
-   the images for every service.
+3. The `v*` tag triggers the Release workflow. It stops before creating the
+   GitHub Release if the tagged commit is not on `main`, or if the tag is
+   lightweight, unsigned or not verified by GitHub, then creates the release
+   with its SBOM. The tag also triggers the Docker publish workflow, which
+   builds, signs and pushes the images for every service.
 4. Replace the generated release notes with the new CHANGELOG section, copied
    verbatim into a file:
 
    ```bash
    gh release edit vX.Y.0 --notes-file release-notes.md
    ```
+
+### Signed tags
+
+Every release tag must be annotated and signed. The workflows check this before
+they create a release and never move an existing tag.
+
+| Tag | Signed by |
+|-----|-----------|
+| `vX.Y.Z` | A maintainer, with `git tag -s` |
+| `<component>-vX.Y.Z` | `release-please.yml`, with the release signing key |
+| `helm-vX.Y.Z` | `helm-release.yml`, with the release signing key |
+
+Signatures use a GPG or SSH key registered on a GitHub account, and the
+workflows require GitHub to report them as **Verified**. Keyless (X.509)
+signatures are not accepted. A signature by the release signing key proves only
+that this key was used. It does not prove which workflow or branch signed the
+tag, or that a person approved the release.
+
+Check a published tag with GitHub:
+
+```bash
+tag=stoa-gateway-vX.Y.Z
+sha=$(gh api "repos/stoa-platform/stoa/git/ref/tags/$tag" --jq .object.sha)
+gh api "repos/stoa-platform/stoa/git/tags/$sha" --jq '.tagger, .verification.verified'
+```
+
+### Release signing key
+
+The signing jobs read the key from the `release-signing` environment. Until a
+maintainer has completed this setup, the first component or chart release fails
+without creating a tag. There is no fallback to an unsigned tag.
+
+Create the environment **before** merging a workflow that references it. GitHub
+creates a missing environment on first use, without any protection.
+
+1. Choose the GitHub account that signs. Its name appears on every release tag.
+2. Create a dedicated key without a passphrase, on a trusted machine. Never
+   reuse a personal key. Ed25519 SSH is recommended:
+
+   ```bash
+   ssh-keygen -t ed25519 -N "" -C "stoa release signing" -f release-signing
+   ```
+
+3. Add `release-signing.pub` to that account, under **Settings > SSH and GPG
+   keys**, with the key type **Signing Key**. Do not add it as an authentication
+   key. For a GPG key, add the public key there. Its user ID must contain the
+   tagger email.
+4. Create the `release-signing` environment under **Settings > Environments**.
+   Set **Deployment branches and tags** to **Selected branches and tags**, with
+   the single branch rule `main` and no tag rule.
+5. Add these values to that environment, not to the repository:
+
+   | Name | Kind | Value |
+   |------|------|-------|
+   | `RELEASE_SIGNING_KEY` | Secret | Private key: OpenSSH or PEM for SSH, ASCII-armored for GPG |
+   | `RELEASE_SIGNING_KEY_TYPE` | Variable | `ssh` or `gpg` |
+   | `RELEASE_TAGGER_NAME` | Variable | Name shown on the tags |
+   | `RELEASE_TAGGER_EMAIL` | Variable | Verified email of the account. Its `noreply` address is recommended |
+
+6. Delete the local copy of the private key.
+
+Required reviewers on the environment are optional. They pause every component
+release and every change to the chart's `Chart.yaml` until someone approves.
+
+A workflow verifies its signature locally before it pushes the tag, but only
+GitHub can tell whether the key and email belong to the account. If GitHub
+rejects the new tag, correct the account or its keys and rerun the failed jobs.
+If the tag has the wrong tagger or key, or GitHub still rejects it, a maintainer
+must delete it before the rerun, because workflows never replace a tag.
+
+To rotate the key, add the new public key to the account and replace the secret.
+Keep the old public key on the account so that existing tags stay verified. If
+the old key leaked, delete it from the account and review the tags it signed.
+
+### Signing a component tag by hand
+
+A maintainer can sign a component tag instead, for example if the release
+signing key is unavailable. Push it on the merge commit of the release pull
+request before the `create-releases` job runs, or after that job failed without
+creating the tag:
+
+```bash
+git tag -s stoa-gateway-vX.Y.Z -m "stoa-gateway-vX.Y.Z" <merge-commit>
+git push origin stoa-gateway-vX.Y.Z
+gh run rerun <release-please-run-id> --failed
+```
+
+The workflow accepts that tag only if GitHub verifies its signature. Component
+tags created before this check was introduced can be lightweight. They are left
+unchanged.
 
 ### Out-of-band patch
 
@@ -67,8 +159,22 @@ Each release produces:
 | Artifact | Location |
 |----------|----------|
 | Docker images | `ghcr.io/stoa-platform/*:vX.Y.Z` |
-| SBOM | Attached to Docker images (SPDX) |
-| Signatures | Cosign keyless (GitHub OIDC) |
+| SBOM | Attached to the GitHub Release and to Docker images (SPDX) |
+| Image signatures | Cosign keyless (GitHub OIDC) |
+| Tag signatures | GPG or SSH, verified by GitHub |
+
+SBOM files attached to the GitHub Release:
+
+| File | Releases | Content |
+|------|----------|---------|
+| `<tag>.source.spdx.json` | Components and `v*` | Dependencies locked in the sources, including development dependencies |
+| `<tag>.image-amd64.spdx.json`, `<tag>.image-arm64.spdx.json` | Components with an image | Packages found in each platform image |
+| `<tag>.image-index.spdx.json` | Components with an image | Links the platform SBOMs to the published image index |
+| `<tag>.spdx.json` | `helm-v*` | Chart archive and the images it deploys with default values |
+
+Component SBOMs are attached while the release is still a draft. A missing or
+invalid SBOM fails the release workflow, so publish a draft only after its
+Release Please run has succeeded.
 
 ## Verifying Releases
 
@@ -101,6 +207,7 @@ cosign verify-attestation \
 
 - [ ] All tests passing on `main`
 - [ ] `Unreleased` moved to the new version section in CHANGELOG.md, `version.txt` updated
+- [ ] Release tag signed, SBOM attached to the GitHub Release
 - [ ] Documentation updated
 - [ ] Breaking changes documented
 - [ ] Migration guide (if needed)

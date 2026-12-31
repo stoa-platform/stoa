@@ -6,6 +6,7 @@ Designed to be non-blocking and failure-tolerant.
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Callable
 
@@ -14,10 +15,42 @@ from starlette.requests import Request
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from ...tenant_id import UNATTRIBUTED_TENANT_ID
 from .models import SnapshotTrigger
 from .service import SnapshotService
 
 logger = logging.getLogger(__name__)
+
+
+def _authenticated_tenant(scope: Scope) -> str:
+    """Return the tenant that authentication stored for this request.
+
+    A snapshot holds request and response bodies, so a client header must not
+    choose its owner. Without a verified tenant, no tenant owns the snapshot.
+    Nor does the tenant of a platform administrator, who may act on any other.
+    """
+    user = scope.get("state", {}).get("user")
+    if not isinstance(user, dict) or "cpi-admin" in user.get("roles", []):
+        return UNATTRIBUTED_TENANT_ID
+    return user.get("tenant_id") or UNATTRIBUTED_TENANT_ID
+
+
+# Also behind a path prefix, but not for a tenant that is named chat.
+_CONVERSATION = re.compile(r"/tenants/[^/]+/chat(?:/|$)", re.IGNORECASE)
+
+
+def _recordable(
+    request: Request, status: int, headers: dict[str, str], sent: bytes, received: bytes
+) -> tuple[bool, Request, dict[str, str], bytes, bytes]:
+    """Return whether contents are withheld, then the request, response headers and both bodies to record.
+
+    A slow success explains nothing with its contents, and may return more than the
+    tenant's administrators can see. A conversation belongs to its author alone. Both
+    keep the method, path, status and duration only, not even the caller's trace ID.
+    """
+    if status >= 400 and not _CONVERSATION.search(request.url.path):
+        return False, request, headers, sent, received
+    return True, Request({**request.scope, "headers": [], "query_string": b"", "client": None}), {}, b"", b""
 
 
 class ErrorSnapshotMiddleware:
@@ -28,7 +61,7 @@ class ErrorSnapshotMiddleware:
     - Non-blocking async capture via background tasks
     - Path exclusion for health checks, metrics, etc.
     - Failure-tolerant (never crashes the main app)
-    - Extracts tenant_id from JWT or headers
+    - Files each snapshot under the authenticated tenant
     """
 
     def __init__(self, app: ASGIApp, service: SnapshotService):
@@ -67,20 +100,21 @@ class ErrorSnapshotMiddleware:
 
         # Track response
         response_status = 200
+        response_started = False
         response_headers: dict[str, str] = {}
         response_body_chunks: list[bytes] = []
         start_time = time.perf_counter()
 
         async def send_wrapper(message: Message) -> None:
-            nonlocal response_status, response_headers
+            nonlocal response_status, response_headers, response_started
 
             if message["type"] == "http.response.start":
                 response_status = message["status"]
                 # Parse headers from list of tuples
                 headers = message.get("headers", [])
                 response_headers = {
-                    k.decode("utf-8") if isinstance(k, bytes) else k:
-                    v.decode("utf-8") if isinstance(v, bytes) else v
+                    k.decode("latin-1") if isinstance(k, bytes) else k:
+                    v.decode("latin-1") if isinstance(v, bytes) else v
                     for k, v in headers
                 }
 
@@ -90,6 +124,7 @@ class ErrorSnapshotMiddleware:
                     response_body_chunks.append(body)
 
             await send(message)
+            response_started = True  # Not before: a failed send delivered nothing.
 
         try:
             await self.app(scope, receive_wrapper, send_wrapper)
@@ -99,9 +134,10 @@ class ErrorSnapshotMiddleware:
             await self._safe_capture(
                 scope=scope,
                 request_body=b"".join(request_body_chunks),
-                response_status=500,
+                # A background task may fail after a success: the caller did get that success.
+                response_status=response_status if response_started else 500,
                 response_headers={},
-                response_body=str(e).encode("utf-8"),
+                response_body=type(e).__name__.encode(),  # The caller gets a generic answer. So does the tenant.
                 duration_ms=duration_ms,
             )
             raise
@@ -162,29 +198,6 @@ class ErrorSnapshotMiddleware:
             return SnapshotTrigger.ERROR_4XX
         return SnapshotTrigger.MANUAL
 
-    def _extract_tenant_id(self, scope: Scope) -> str:
-        """Extract tenant_id from request scope.
-
-        Checks (in order):
-        1. X-Tenant-ID header
-        2. JWT claims (if available in scope state)
-        3. Default to "unknown"
-        """
-        headers = dict(scope.get("headers", []))
-
-        # Check X-Tenant-ID header
-        tenant_header = headers.get(b"x-tenant-id")
-        if tenant_header:
-            return tenant_header.decode("utf-8")
-
-        # Check scope state for user info (set by auth middleware)
-        state = scope.get("state", {})
-        user = state.get("user")
-        if user and hasattr(user, "tenant_id"):
-            return user.tenant_id
-
-        return "unknown"
-
     def _extract_trace_id(self, scope: Scope) -> str | None:
         """Extract trace ID from request headers."""
         headers = dict(scope.get("headers", []))
@@ -217,10 +230,11 @@ class ErrorSnapshotMiddleware:
         """
         try:
             # Build a minimal Request object for the service
-            request = Request(scope)
+            withheld, request, response_headers, request_body, response_body = _recordable(
+                Request(scope), response_status, response_headers, request_body, response_body
+            )
 
-            tenant_id = self._extract_tenant_id(scope)
-            trace_id = self._extract_trace_id(scope)
+            trace_id = self._extract_trace_id(request.scope)
             trigger = self._determine_trigger(response_status, duration_ms)
 
             await self.service.capture_error(
@@ -230,9 +244,10 @@ class ErrorSnapshotMiddleware:
                 request_body=request_body,
                 response_body=response_body,
                 duration_ms=duration_ms,
-                tenant_id=tenant_id,
+                tenant_id=_authenticated_tenant(scope),
                 trigger=trigger,
                 trace_id=trace_id,
+                withheld=withheld,
             )
 
         except Exception as e:
@@ -275,7 +290,7 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
                 request_body=request_body,
                 response_status=500,
                 response_headers={},
-                response_body=str(e).encode(),
+                response_body=type(e).__name__.encode(),
                 duration_ms=duration_ms,
             )
             raise
@@ -348,10 +363,9 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
         duration_ms: int,
     ) -> None:
         try:
-            tenant_id = request.headers.get("x-tenant-id", "unknown")
-            if hasattr(request.state, "user") and request.state.user:
-                tenant_id = getattr(request.state.user, "tenant_id", tenant_id)
-
+            withheld, request, response_headers, request_body, response_body = _recordable(
+                request, response_status, response_headers, request_body, response_body
+            )
             trace_id = (
                 request.headers.get("x-trace-id")
                 or request.headers.get("x-request-id")
@@ -366,9 +380,10 @@ class SimpleErrorSnapshotMiddleware(BaseHTTPMiddleware):
                 request_body=request_body,
                 response_body=response_body,
                 duration_ms=duration_ms,
-                tenant_id=tenant_id,
+                tenant_id=_authenticated_tenant(request.scope),
                 trigger=trigger,
                 trace_id=trace_id,
+                withheld=withheld,
             )
         except Exception as e:
             logger.warning(

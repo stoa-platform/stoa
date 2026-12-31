@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.3.17](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.16...stoa-go-v0.3.17) (2026-12-31)
+
+
+### Bug Fixes
+
+* **stoactl:** never replace a contract created meanwhile (CAB-3347) ([cb638a7](https://github.com/stoa-platform/stoa/commit/cb638a7d74d43c3c2768b2e1b10710e96673f02b))
+* **stoactl:** send if-match for contract replacement and deletion ([6732794](https://github.com/stoa-platform/stoa/commit/6732794b9d9e230a5ee2f229cc27710c60827fa8))
+* **stoactl:** send If-Match for contract replacement and deletion (CAB-3347) ([b1f8bf6](https://github.com/stoa-platform/stoa/commit/b1f8bf65b2f1e26a8476c4bcff41a94a034c356d))
+* **stoactl:** tell where a deleted contract is still served ([2e2ef59](https://github.com/stoa-platform/stoa/commit/2e2ef590cddd0e8c5db317aa3e6b9fee49016b5a))
+* **stoactl:** tell where a deleted contract is still served ([8c4a70c](https://github.com/stoa-platform/stoa/commit/8c4a70c1fb6ad49081ebab7047005fb64f290711))
+
+## [0.3.16](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.15...stoa-go-v0.3.16) (2026-12-30)
+
+
+### Bug Fixes
+
+* **stoactl:** never replace a contract created meanwhile (CAB-3347) ([cb638a7](https://github.com/stoa-platform/stoa/commit/cb638a7d74d43c3c2768b2e1b10710e96673f02b))
+* **stoactl:** send if-match for contract replacement and deletion ([6732794](https://github.com/stoa-platform/stoa/commit/6732794b9d9e230a5ee2f229cc27710c60827fa8))
+* **stoactl:** send If-Match for contract replacement and deletion (CAB-3347) ([b1f8bf6](https://github.com/stoa-platform/stoa/commit/b1f8bf65b2f1e26a8476c4bcff41a94a034c356d))
+
 ## [0.3.15](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.14...stoa-go-v0.3.15) (2026-12-25)
 
 

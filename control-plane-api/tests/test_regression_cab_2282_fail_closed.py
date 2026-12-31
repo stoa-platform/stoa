@@ -75,7 +75,14 @@ async def test_regression_cab_2282_available_then_outage_never_uses_cache(vault_
 @pytest.mark.parametrize("direct", [{}, {"api_key": MARKER}], ids=["reference-only", "hybrid"])
 async def test_regression_cab_2282_provisioning_failed(vault_boundary, direct: dict[str, str]) -> None:
     db = AsyncMock()
-    sub = SimpleNamespace(id=uuid4(), api_id="test-api", tenant_id="test-tenant", provisioned_at=object())
+    sub = SimpleNamespace(
+        id=uuid4(),
+        api_id="test-api",
+        tenant_id="test-tenant",
+        status="active",
+        gateway_app_id=None,
+        provisioned_at=object(),
+    )
     gateway = GatewayInstance(
         id=uuid4(),
         name="test-gateway",

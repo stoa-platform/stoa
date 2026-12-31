@@ -443,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_api_routes_match_declared_paths_only() {
+    fn regression_cab3317_api_routes_match_declared_paths_only() {
         let reg = RouteRegistry::new();
         for (id, declared) in [
             ("orders", Some(vec!["/items".into(), "/items/{id}".into()])),
@@ -474,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_an_empty_declared_paths_list_closes_the_api() {
+    fn regression_cab3317_an_empty_declared_paths_list_closes_the_api() {
         let reg = RouteRegistry::new();
         for (id, declared) in [("closed", Some(vec![])), ("open", None)] {
             let mut route = make_route(id, &format!("/apis/{id}"));
@@ -490,7 +490,7 @@ mod tests {
     }
 
     #[test]
-    fn regression_declared_paths_do_not_outrank_a_more_specific_route() {
+    fn regression_cab3317_declared_paths_do_not_outrank_a_more_specific_route() {
         for specific in [
             make_route("prefix", "/apis/acme/shop"),
             contract_route("/items/{id}"),

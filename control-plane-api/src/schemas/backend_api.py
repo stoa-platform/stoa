@@ -64,7 +64,7 @@ class BackendApiCreate(BaseModel):
                 "backend_url": "https://petstore.swagger.io/v2",
                 "openapi_spec_url": "https://petstore.swagger.io/v2/swagger.json",
                 "auth_type": "api_key",
-                "auth_config": {"header_name": "X-API-Key", "header_value": "secret123"},
+                "auth_config": {"header_name": "X-API-Key", "header_value": "EXAMPLE_ONLY"},
             }
         }
     )

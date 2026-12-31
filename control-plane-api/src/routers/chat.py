@@ -112,6 +112,7 @@ async def _get_tenant_chat_settings(tenant_id: str, db: AsyncSession) -> TenantC
     response_model=ConversationResponse,
     status_code=201,
     summary="Create a chat conversation",
+    description="Start a conversation for the authenticated user in this tenant.",
     dependencies=[Depends(_check_kill_switch)],
 )
 @require_tenant_access
@@ -153,6 +154,7 @@ async def create_conversation(
     "/conversations",
     response_model=ConversationListResponse,
     summary="List chat conversations",
+    description="Return a page of conversations for the authenticated user.",
 )
 @require_tenant_access
 async def list_conversations(
@@ -180,6 +182,7 @@ async def list_conversations(
     "/conversations/{conversation_id}",
     response_model=ConversationDetailResponse,
     summary="Get a chat conversation with messages",
+    description="Return a conversation and its message history.",
 )
 @require_tenant_access
 async def get_conversation(
@@ -198,6 +201,7 @@ async def get_conversation(
     "/conversations/{conversation_id}",
     response_model=ConversationResponse,
     summary="Rename a chat conversation",
+    description="Change the title of an existing conversation.",
 )
 @require_tenant_access
 async def update_conversation(
@@ -217,6 +221,7 @@ async def update_conversation(
     "/conversations/{conversation_id:uuid}",  # The type leaves /conversations/purge to its own route.
     status_code=204,
     summary="Delete a chat conversation",
+    description="Remove the selected conversation from the user's history.",
 )
 @require_tenant_access
 async def delete_conversation(
@@ -253,6 +258,7 @@ async def delete_conversation(
     "/conversations/{conversation_id}/archive",
     response_model=ConversationResponse,
     summary="Archive or restore a chat conversation",
+    description="Set or clear the archive flag on the selected conversation.",
 )
 @require_tenant_access
 async def archive_conversation(
@@ -277,6 +283,7 @@ async def archive_conversation(
     "/conversations",
     status_code=200,
     summary="Delete ALL conversations for a tenant (admin)",
+    description="Remove all tenant conversations and return the number deleted.",
 )
 @require_tenant_access
 async def delete_tenant_conversations(
@@ -311,6 +318,7 @@ async def delete_tenant_conversations(
     "/conversations/purge",
     status_code=200,
     summary="Purge archived conversations older than retention period (GDPR)",
+    description="Delete archived conversations beyond the retention period and return the count.",
 )
 @require_tenant_access
 async def purge_conversations(
@@ -345,6 +353,7 @@ async def purge_conversations(
 @router.post(
     "/conversations/{conversation_id}/messages",
     summary="Send a message and stream the assistant reply (SSE)",
+    description="Append a message and receive the reply as a stream of server-sent events.",
     dependencies=[Depends(_check_kill_switch)],
 )
 @require_tenant_access
@@ -453,6 +462,7 @@ async def send_message(
     operation_id="chat_get_usage",
     response_model=ChatUsageResponse,
     summary="Get token usage for current user",
+    description="Return token consumption for the authenticated user in this tenant.",
 )
 @require_tenant_access
 async def get_usage(
@@ -469,6 +479,7 @@ async def get_usage(
     operation_id="chat_get_tenant_usage",
     response_model=ChatTenantUsageResponse,
     summary="Get token usage for entire tenant (admin)",
+    description="Return token consumption aggregated across users in this tenant.",
 )
 @require_tenant_access
 async def get_tenant_usage(
@@ -489,6 +500,7 @@ async def get_tenant_usage(
     "/usage/budget",
     response_model=TokenBudgetStatusResponse,
     summary="Get token budget status for current user",
+    description="Check the authenticated user's token consumption against the configured budget.",
 )
 @require_tenant_access
 async def get_budget_status(
@@ -506,6 +518,7 @@ async def get_budget_status(
     "/usage/metering",
     response_model=TokenUsageStatsResponse,
     summary="Get aggregated token usage statistics (admin)",
+    description="Aggregate token usage over the requested period, optionally by source.",
 )
 @require_tenant_access
 async def get_usage_stats(
@@ -529,6 +542,7 @@ async def get_usage_stats(
     "/usage/models",
     response_model=ModelDistributionResponse,
     summary="Get model usage distribution across conversations (admin)",
+    description="Return conversation counts by model and the total for this tenant.",
 )
 @require_tenant_access
 async def get_model_distribution(
@@ -574,6 +588,7 @@ class ChatAuditListResponse(BaseModel):
     "/audit",
     response_model=ChatAuditListResponse,
     summary="Query chat audit events (admin only)",
+    description="Filter and paginate the tenant's chat audit events.",
 )
 @require_tenant_access
 async def list_chat_audit(
@@ -631,6 +646,7 @@ async def list_chat_audit(
     "/settings",
     response_model=TenantChatSettings,
     summary="Get tenant chat settings",
+    description="Read the effective chat configuration for this tenant.",
 )
 @require_tenant_access
 async def get_chat_settings(
@@ -645,6 +661,7 @@ async def get_chat_settings(
     "/settings",
     response_model=TenantChatSettings,
     summary="Update tenant chat settings",
+    description="Save the supplied chat configuration for this tenant.",
 )
 @require_tenant_access
 async def update_chat_settings(
@@ -677,6 +694,7 @@ async def update_chat_settings(
     "/provider-key",
     status_code=204,
     summary="Set the tenant-level chat provider API key (admin)",
+    description="Store the provider credential for the tenant without returning its value.",
 )
 @require_tenant_access
 async def set_provider_key(

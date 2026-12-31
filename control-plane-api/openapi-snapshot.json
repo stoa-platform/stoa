@@ -52,6 +52,10 @@
           "status": {
             "default": "success",
             "description": "success or failed",
+            "enum": [
+              "success",
+              "failed"
+            ],
             "title": "Status",
             "type": "string"
           },
@@ -3882,7 +3886,7 @@
         "example": {
           "auth_config": {
             "header_name": "X-API-Key",
-            "header_value": "secret123"
+            "header_value": "EXAMPLE_ONLY"
           },
           "auth_type": "api_key",
           "backend_url": "https://petstore.swagger.io/v2",
@@ -7632,7 +7636,7 @@
           "api_id": "weather-api-v1",
           "auth_type": "api_key",
           "consumer_id": "550e8400-e29b-41d4-a716-446655440000",
-          "credential_value": "sk-live-abc123...",
+          "credential_value": "credential_EXAMPLE_ONLY",
           "description": "ACME Corp production API key",
           "header_name": "X-API-Key"
         },
@@ -7910,7 +7914,9 @@
           "api_key": {
             "anyOf": [
               {
-                "type": "string"
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
               },
               {
                 "type": "null"
@@ -7922,7 +7928,9 @@
           "bearer_token": {
             "anyOf": [
               {
-                "type": "string"
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
               },
               {
                 "type": "null"
@@ -8177,6 +8185,40 @@
           "sub_account_name"
         ],
         "title": "DelegationTokenResponse",
+        "type": "object"
+      },
+      "DeleteContractResponse": {
+        "description": "Response after deleting a contract from the control plane.",
+        "properties": {
+          "gateways": {
+            "additionalProperties": {
+              "enum": [
+                "served",
+                "not_found",
+                "not_checked"
+              ],
+              "type": "string"
+            },
+            "description": "State of the contract on each STOA gateway that the caller can see. `not_found` is the answer of one replica: others may serve the contract. `not_checked` means that the gateway could not be read.",
+            "title": "Gateways",
+            "type": "object"
+          },
+          "id": {
+            "format": "uuid",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "gateways"
+        ],
+        "title": "DeleteContractResponse",
         "type": "object"
       },
       "DepartmentBudgetCreate": {
@@ -11530,7 +11572,7 @@
           "auth_type": "bearer_token",
           "base_url": "https://mcp.linear.app/sse",
           "credentials": {
-            "bearer_token": "lin_api_xxx"
+            "bearer_token": "lin_api_EXAMPLE_ONLY"
           },
           "description": "Linear issue tracking integration",
           "display_name": "Linear",
@@ -13464,6 +13506,7 @@
                   "webmethods",
                   "gravitee",
                   "agentgateway",
+                  "envoy",
                   "apigee",
                   "aws_apigateway",
                   "azure_apim"
@@ -14231,6 +14274,7 @@
                   "webmethods",
                   "gravitee",
                   "agentgateway",
+                  "envoy",
                   "apigee",
                   "aws_apigateway",
                   "azure_apim"
@@ -17151,7 +17195,7 @@
         "description": "Schema for key rotation response",
         "example": {
           "grace_period_hours": 24,
-          "new_api_key": "stoa_sk_newkey1234efgh5678ijkl9012mnop3456",
+          "new_api_key": "<YOUR_API_KEY>",
           "new_api_key_prefix": "stoa_sk_",
           "old_key_expires_at": "2026-01-10T16:00:00Z",
           "rotation_count": 1,
@@ -17391,7 +17435,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               }
             ],
@@ -17417,7 +17460,6 @@
             "type": "string"
           },
           "current_spend_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Current Spend Usd",
             "type": "string"
           },
@@ -17431,12 +17473,10 @@
             "type": "boolean"
           },
           "monthly_limit_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Monthly Limit Usd",
             "type": "string"
           },
           "remaining_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Remaining Usd",
             "type": "string"
           },
@@ -17492,7 +17532,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               },
               {
@@ -17561,7 +17600,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               }
             ],
@@ -17575,7 +17613,6 @@
                 "type": "number"
               },
               {
-                "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
                 "type": "string"
               }
             ],
@@ -17629,12 +17666,10 @@
         "description": "Schema for LLM provider response.",
         "properties": {
           "cost_per_input_token": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Cost Per Input Token",
             "type": "string"
           },
           "cost_per_output_token": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Cost Per Output Token",
             "type": "string"
           },
@@ -20092,18 +20127,24 @@
         "properties": {
           "client_id": {
             "description": "OAuth2 client ID",
+            "format": "password",
             "title": "Client Id",
-            "type": "string"
+            "type": "string",
+            "writeOnly": true
           },
           "client_secret": {
             "description": "OAuth2 client secret",
+            "format": "password",
             "title": "Client Secret",
-            "type": "string"
+            "type": "string",
+            "writeOnly": true
           },
           "scope": {
             "anyOf": [
               {
-                "type": "string"
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
               },
               {
                 "type": "null"
@@ -20114,8 +20155,10 @@
           },
           "token_url": {
             "description": "OAuth2 token endpoint URL",
+            "format": "password",
             "title": "Token Url",
-            "type": "string"
+            "type": "string",
+            "writeOnly": true
           }
         },
         "required": [
@@ -22640,9 +22683,16 @@
             "type": "array"
           },
           "expires_at": {
-            "format": "date-time",
-            "title": "Expires At",
-            "type": "string"
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
           },
           "id": {
             "format": "uuid",
@@ -22740,7 +22790,6 @@
           "company",
           "status",
           "created_at",
-          "expires_at",
           "metrics"
         ],
         "title": "ProspectDetail",
@@ -25546,7 +25595,7 @@
         "description": "Response when creating a service account (includes secret ONCE)",
         "example": {
           "client_id": "sa-acme-john-claude-desktop",
-          "client_secret": "very-secret-value",
+          "client_secret": "<YOUR_CLIENT_SECRET>",
           "id": "abc123",
           "message": "Service account created. Save the client_secret - it won't be shown again!",
           "name": "claude-desktop"
@@ -26128,7 +26177,6 @@
         "description": "Summary of current spend vs budget.",
         "properties": {
           "current_spend_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Current Spend Usd",
             "type": "string"
           },
@@ -26137,12 +26185,10 @@
             "type": "boolean"
           },
           "monthly_limit_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Monthly Limit Usd",
             "type": "string"
           },
           "remaining_usd": {
-            "pattern": "^(?!^[-+.]*$)[+-]?0*\\d*\\.?\\d*$",
             "title": "Remaining Usd",
             "type": "string"
           },
@@ -26280,8 +26326,8 @@
       "SubAccountCreatedResponse": {
         "description": "Schema returned once at creation \u2014 includes the plaintext API key.",
         "example": {
-          "api_key": "stoa_fed_a1b2_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-          "api_key_prefix": "stoa_fed_a1b2",
+          "api_key": "<YOUR_API_KEY>",
+          "api_key_prefix": "stoa_fed_",
           "id": "550e8400-e29b-41d4-a716-446655440000",
           "name": "agent-alpha"
         },
@@ -26534,7 +26580,7 @@
           "api_version": "1.0",
           "application_id": "app-123",
           "application_name": "My App",
-          "plan_id": "basic",
+          "plan_id": "50a641cc-a980-40da-a422-f77e8623e22f",
           "plan_name": "Basic Plan",
           "tenant_id": "acme"
         },
@@ -28481,7 +28527,7 @@
           "auth_type": "bearer_token",
           "base_url": "https://mcp.linear.app/sse",
           "credentials": {
-            "bearer_token": "lin_api_xxx"
+            "bearer_token": "lin_api_EXAMPLE_ONLY"
           },
           "description": "Team's Linear integration",
           "display_name": "My Linear",
@@ -29749,7 +29795,7 @@
         "example": {
           "audience": "stoa-api",
           "scope": "openid profile",
-          "subject_token": "eyJhbGciOiJSUzI1NiIs..."
+          "subject_token": "token_EXAMPLE_ONLY"
         },
         "properties": {
           "audience": {
@@ -31319,6 +31365,80 @@
         "title": "TransactionStatsWithDemoResponse",
         "type": "object"
       },
+      "TransferChainVerifyResponse": {
+        "description": "Verdict of a transfer chain verification.\n\n``transfer_id``, ``head_hash`` and ``clock_sources`` are only filled for a valid\nchain. ``error`` describes the first issue found, followed by the number of\nfurther issues. ``broken_at_seq`` gives the expected sequence number at the\nfirst failure, or null when no particular event is implicated.",
+        "properties": {
+          "broken_at_seq": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Broken At Seq"
+          },
+          "clock_sources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Clock Sources",
+            "type": "array"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "event_count": {
+            "title": "Event Count",
+            "type": "integer"
+          },
+          "head_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Head Hash"
+          },
+          "transfer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Transfer Id"
+          },
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "valid",
+          "event_count",
+          "transfer_id",
+          "head_hash",
+          "clock_sources",
+          "error"
+        ],
+        "title": "TransferChainVerifyResponse",
+        "type": "object"
+      },
       "TransportTypeEnum": {
         "description": "Transport protocol for external MCP server.",
         "enum": [
@@ -32202,7 +32322,7 @@
             "X-Custom-Header": "custom-value"
           },
           "name": "Slack Notifications",
-          "secret": "my-super-secret-key-min16chars",
+          "secret": "webhook_EXAMPLE_ONLY",
           "url": "https://hooks.slack.com/services/xxx/yyy/zzz"
         },
         "properties": {
@@ -33527,6 +33647,7 @@
   "paths": {
     "/": {
       "get": {
+        "description": "Return the service name, running version and documentation URL.",
         "operationId": "root",
         "responses": {
           "200": {
@@ -35337,7 +35458,7 @@
     },
     "/v1/admin/deployments/status": {
       "get": {
-        "description": "Get sync status summary across all deployments.",
+        "description": "Get the sync status summary for visible deployments.",
         "operationId": "get_deployment_status",
         "responses": {
           "200": {
@@ -36288,7 +36409,7 @@
     },
     "/v1/admin/gateways": {
       "get": {
-        "description": "List all registered gateway instances.\n\nVisibility filtering (CAB-1979): tenant-admins only see gateways where\nvisibility is null (public) or visibility.tenant_ids contains their tenant.\ncpi-admins see all gateways regardless of visibility.",
+        "description": "List all registered gateway instances.\n\nTenant admins see their own and platform gateways subject to visibility restrictions.\ncpi-admins see all gateways regardless of visibility.",
         "operationId": "list_gateways",
         "parameters": [
           {
@@ -36517,6 +36638,24 @@
       "get": {
         "description": "Aggregated metrics across all gateways (health + sync).\n\ncpi-admin sees all gateways; tenant-admin sees only own tenant's gateways.",
         "operationId": "get_aggregated_metrics",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "1h",
+              "enum": [
+                "1h",
+                "6h",
+                "24h",
+                "7d"
+              ],
+              "title": "Range",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -36525,6 +36664,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -36549,8 +36698,26 @@
             "required": false,
             "schema": {
               "default": 50,
+              "maximum": 100,
+              "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "1h",
+              "enum": [
+                "1h",
+                "6h",
+                "24h",
+                "7d"
+              ],
+              "title": "Range",
+              "type": "string"
             }
           },
           {
@@ -36558,9 +36725,17 @@
             "name": "time_range_minutes",
             "required": false,
             "schema": {
-              "default": 60,
-              "title": "Time Range Minutes",
-              "type": "integer"
+              "anyOf": [
+                {
+                  "maximum": 10080,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Time Range Minutes"
             }
           }
         ],
@@ -40172,9 +40347,97 @@
         ]
       }
     },
+    "/v1/audit/transfers/verify": {
+      "post": {
+        "description": "Verify a hash-chained transfer journal (CAB-3148).\n\nChecks the chain with ``verify_transfer_chain`` without storing it. An invalid\nchain is not a request error: the response is 200 with ``valid=false`` and a\ndescription of the first issue. Requires cpi-admin or tenant-admin.",
+        "operationId": "verify_transfer_audit_chain",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "description": "A serialized transfer journal to verify (CAB-3148).\n\n``events`` use the format of ``src.services.transfer_audit``: the JSON objects\nproduced by ``TransferEvent.to_dict()`` or one line of ``to_jsonl()`` each.",
+                "properties": {
+                  "events": {
+                    "items": {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    "maxItems": 1000,
+                    "title": "Events",
+                    "type": "array"
+                  },
+                  "expected_clock_source": {
+                    "anyOf": [
+                      {
+                        "maxLength": 128,
+                        "minLength": 1,
+                        "pattern": "\\S",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Required on every event",
+                    "title": "Expected Clock Source"
+                  },
+                  "expected_head_hash": {
+                    "anyOf": [
+                      {
+                        "pattern": "^[0-9a-f]{64}$",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "event_hash of the last event, recorded independently of the journal",
+                    "title": "Expected Head Hash"
+                  }
+                },
+                "required": [
+                  "events"
+                ],
+                "title": "TransferChainVerifyRequest",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TransferChainVerifyResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "413": {
+            "description": "Request body larger than 1048576 bytes"
+          },
+          "422": {
+            "description": "Malformed request body or more than the allowed number of events"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Verify Transfer Audit Chain",
+        "tags": [
+          "Audit"
+        ]
+      }
+    },
     "/v1/audit/users/{user_id}/pii": {
       "delete": {
-        "description": "GDPR Article 17 \u2014 Right to Erasure (CAB-1794).\n\nPseudonymizes PII in PostgreSQL audit records and deletes matching\ndocuments from OpenSearch for the specified user.\n\nRequires cpi-admin role. Creates a meta-audit record of the erasure.",
+        "description": "GDPR Article 17 \u2014 Right to Erasure (CAB-1794).\n\nRecords DPO-approved audit pseudonymization metadata without mutating\nPostgreSQL audit rows, and deletes matching documents from OpenSearch.\n\nRequires cpi-admin role. Creates a meta-audit record of the erasure.",
         "operationId": "erase_user_pii",
         "parameters": [
           {
@@ -40313,6 +40576,24 @@
               ],
               "description": "Filter by status",
               "title": "Status"
+            }
+          },
+          {
+            "description": "Filter by resource type",
+            "in": "query",
+            "name": "resource_type",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by resource type",
+              "title": "Resource Type"
             }
           },
           {
@@ -41112,6 +41393,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Upload and validate a certificate file",
         "tags": [
           "certificates"
@@ -41154,6 +41440,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Validate a PEM certificate",
         "tags": [
           "certificates"
@@ -43443,6 +43734,22 @@
               "title": "Department Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Gateway-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Gateway-Key"
+            }
           }
         ],
         "responses": {
@@ -43495,6 +43802,22 @@
               ],
               "description": "Filter APIs assigned to this gateway (CAB-1940)",
               "title": "Gateway Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Gateway-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Gateway-Key"
             }
           }
         ],
@@ -43549,6 +43872,22 @@
               "description": "Filter APIs assigned to this gateway (CAB-1940)",
               "title": "Gateway Id"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Gateway-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Gateway-Key"
+            }
           }
         ],
         "responses": {
@@ -43581,6 +43920,7 @@
     },
     "/v1/internal/external-mcp-servers": {
       "get": {
+        "description": "List external MCP servers for a gateway authenticated with X-Gateway-Key.",
         "operationId": "list_servers_for_gateway",
         "parameters": [
           {
@@ -43719,7 +44059,7 @@
     },
     "/v1/internal/gateways/routes": {
       "get": {
-        "description": "Return all synced deployment routes in stoa-gateway ApiRoute format.\n\nUsed by the gateway route hot-reload loop (CAB-1828) to pull the full\nroute table from the control plane. No JWT auth \u2014 uses X-Gateway-Key.",
+        "description": "Return all synced deployment routes in stoa-gateway ApiRoute format.\n\nUsed by the gateway route hot-reload loop (CAB-1828) to pull the full\nroute table from the control plane. No JWT auth \u2014 requires X-Gateway-Key.",
         "operationId": "list_gateway_routes",
         "parameters": [
           {
@@ -43742,7 +44082,7 @@
           },
           {
             "in": "header",
-            "name": "x-gateway-key",
+            "name": "X-Gateway-Key",
             "required": false,
             "schema": {
               "anyOf": [
@@ -44241,7 +44581,7 @@
     },
     "/v1/logs/calls": {
       "get": {
-        "description": "Retrieve your own API call logs. You can only see logs for YOUR authenticated identity. All PII is automatically masked for RGPD compliance. Max time range: 24 hours. Max results per page: 100.",
+        "description": "Retrieve your own API call logs. You can only see logs for YOUR authenticated identity. All PII is automatically masked for RGPD compliance. Max time range: 24 hours. Max results per page: 100. Offset + limit must not exceed 10000.",
         "operationId": "get_my_logs",
         "parameters": [
           {
@@ -44370,6 +44710,7 @@
             "schema": {
               "default": 0,
               "description": "Pagination offset",
+              "maximum": 10000,
               "minimum": 0,
               "title": "Offset",
               "type": "integer"
@@ -44534,6 +44875,7 @@
     },
     "/v1/logs/calls/{request_id}": {
       "get": {
+        "description": "Look up a request in the logs visible to the caller.",
         "operationId": "get_log_by_request_id",
         "parameters": [
           {
@@ -45589,6 +45931,26 @@
       "get": {
         "description": "Get all available tool categories.\n\nstoa-gateway does not have categories \u2014 returns empty list.",
         "operationId": "get_tool_categories",
+        "parameters": [
+          {
+            "description": "Filter by tenant",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by tenant",
+              "title": "Tenant Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -45599,6 +45961,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -45616,6 +45988,26 @@
       "get": {
         "description": "Get all available tool tags with counts.\n\nExtracts tags from tools since stoa-gateway has no dedicated tags endpoint.",
         "operationId": "get_tool_tags",
+        "parameters": [
+          {
+            "description": "Filter by tenant",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by tenant",
+              "title": "Tenant Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -45626,6 +46018,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -46163,7 +46565,7 @@
             }
           },
           {
-            "description": "Filter: gateway, link, connect",
+            "description": "Filter: gateway, link, connect, envoy",
             "in": "query",
             "name": "service_type",
             "required": false,
@@ -46176,8 +46578,28 @@
                   "type": "null"
                 }
               ],
-              "description": "Filter: gateway, link, connect",
+              "description": "Filter: gateway, link, connect, envoy",
               "title": "Service Type"
+            }
+          },
+          {
+            "description": "Filter by exact OpenSearch trace ID",
+            "in": "query",
+            "name": "trace_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 128,
+                  "pattern": "^[A-Za-z0-9_-]+$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by exact OpenSearch trace ID",
+              "title": "Trace Id"
             }
           },
           {
@@ -48114,6 +48536,7 @@
     },
     "/v1/roles": {
       "get": {
+        "description": "Return role metadata and permissions, including inherited permissions for aliases.",
         "operationId": "list_roles",
         "responses": {
           "200": {
@@ -48125,6 +48548,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token"
           }
         },
         "security": [
@@ -48176,6 +48602,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Search Analytics",
         "tags": [
           "Search",
@@ -48327,6 +48758,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Search Tools",
         "tags": [
           "Search",
@@ -48350,6 +48786,11 @@
             "description": "Successful Response"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Tool Facets",
         "tags": [
           "Search",
@@ -48411,6 +48852,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Suggest Tools",
         "tags": [
           "Search",
@@ -49472,6 +49918,24 @@
               "description": "Filter: resolution status",
               "title": "Resolution Status"
             }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
           }
         ],
         "responses": {
@@ -49511,6 +49975,26 @@
       "get": {
         "description": "Get available filter values for the UI.\n\nReturns empty filters when storage is unavailable.",
         "operationId": "get_available_filters",
+        "parameters": [
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -49521,6 +50005,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -49575,6 +50069,24 @@
               ],
               "description": "End date for stats",
               "title": "End Date"
+            }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
             }
           }
         ],
@@ -49655,6 +50167,24 @@
               "description": "End date for stats",
               "title": "End Date"
             }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
           }
         ],
         "responses": {
@@ -49705,6 +50235,24 @@
               "title": "Snapshot Id",
               "type": "string"
             }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
           }
         ],
         "responses": {
@@ -49743,6 +50291,24 @@
             "schema": {
               "title": "Snapshot Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
             }
           }
         ],
@@ -49789,6 +50355,24 @@
             "schema": {
               "title": "Snapshot Id",
               "type": "string"
+            }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
             }
           }
         ],
@@ -49848,6 +50432,24 @@
               "title": "Snapshot Id",
               "type": "string"
             }
+          },
+          {
+            "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+            "in": "query",
+            "name": "tenant_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Tenant to read, for platform administrators. Unattributed snapshots by default.",
+              "title": "Tenant Id"
+            }
           }
         ],
         "responses": {
@@ -49860,6 +50462,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "description": "The snapshot was recorded without its contents"
           },
           "422": {
             "content": {
@@ -49885,7 +50490,7 @@
     },
     "/v1/subscriptions": {
       "post": {
-        "description": "Create a new subscription request.\n\nThis endpoint is called by the Developer Portal when a user subscribes\nto an API. The subscription starts in PENDING status and must be\napproved by a tenant admin.\n\nUses OAuth2 client_credentials flow \u2014 no API key is generated.\nThe consumer's Application keycloak_client_id is stored as oauth_client_id.",
+        "description": "Create a new subscription request.\n\nThis endpoint is called by the Developer Portal when a user subscribes\nto an API. The default subscription is auto-approved. A tenant plan\ncan require admin approval unless a subscriber role is exempt.\n\nReuses application credentials. No subscription key is generated.\nThe consumer's Application keycloak_client_id is stored as oauth_client_id.",
         "operationId": "create_subscription",
         "requestBody": {
           "content": {
@@ -50318,6 +50923,22 @@
               ],
               "title": "Api Key"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Gateway-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Gateway-Key"
+            }
           }
         ],
         "requestBody": {
@@ -50367,6 +50988,24 @@
       "post": {
         "description": "Validate a subscription via OAuth2 client_id (used by the Gateway).\n\nThe Gateway calls this after JWT validation to check if the token's\n``azp`` (authorized party) claim has an active subscription for the target API.",
         "operationId": "validate_subscription_oauth",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Gateway-Key",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Gateway-Key"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -53918,6 +54557,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/audit": {
       "get": {
+        "description": "Filter and paginate the tenant's chat audit events.",
         "operationId": "list_chat_audit",
         "parameters": [
           {
@@ -54040,6 +54680,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations": {
       "delete": {
+        "description": "Remove all tenant conversations and return the number deleted.",
         "operationId": "delete_tenant_conversations",
         "parameters": [
           {
@@ -54087,6 +54728,7 @@
         ]
       },
       "get": {
+        "description": "Return a page of conversations for the authenticated user.",
         "operationId": "list_conversations",
         "parameters": [
           {
@@ -54173,6 +54815,7 @@
         ]
       },
       "post": {
+        "description": "Start a conversation for the authenticated user in this tenant.",
         "operationId": "create_conversation",
         "parameters": [
           {
@@ -54230,6 +54873,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations/purge": {
       "delete": {
+        "description": "Delete archived conversations beyond the retention period and return the count.",
         "operationId": "purge_conversations",
         "parameters": [
           {
@@ -54291,6 +54935,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations/{conversation_id}": {
       "delete": {
+        "description": "Remove the selected conversation from the user's history.",
         "operationId": "delete_conversation",
         "parameters": [
           {
@@ -54339,6 +54984,7 @@
         ]
       },
       "get": {
+        "description": "Return a conversation and its message history.",
         "operationId": "get_conversation",
         "parameters": [
           {
@@ -54394,6 +55040,7 @@
         ]
       },
       "patch": {
+        "description": "Change the title of an existing conversation.",
         "operationId": "update_conversation",
         "parameters": [
           {
@@ -54461,6 +55108,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations/{conversation_id}/archive": {
       "patch": {
+        "description": "Set or clear the archive flag on the selected conversation.",
         "operationId": "archive_conversation",
         "parameters": [
           {
@@ -54528,6 +55176,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/conversations/{conversation_id}/messages": {
       "post": {
+        "description": "Append a message and receive the reply as a stream of server-sent events.",
         "operationId": "send_message",
         "parameters": [
           {
@@ -54593,6 +55242,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/provider-key": {
       "put": {
+        "description": "Store the provider credential for the tenant without returning its value.",
         "operationId": "set_provider_key",
         "parameters": [
           {
@@ -54643,6 +55293,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/settings": {
       "get": {
+        "description": "Read the effective chat configuration for this tenant.",
         "operationId": "get_chat_settings",
         "parameters": [
           {
@@ -54688,6 +55339,7 @@
         ]
       },
       "put": {
+        "description": "Save the supplied chat configuration for this tenant.",
         "operationId": "update_chat_settings",
         "parameters": [
           {
@@ -54745,6 +55397,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage": {
       "get": {
+        "description": "Return token consumption for the authenticated user in this tenant.",
         "operationId": "chat_get_usage",
         "parameters": [
           {
@@ -54792,6 +55445,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/budget": {
       "get": {
+        "description": "Check the authenticated user's token consumption against the configured budget.",
         "operationId": "get_budget_status",
         "parameters": [
           {
@@ -54839,6 +55493,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/metering": {
       "get": {
+        "description": "Aggregate token usage over the requested period, optionally by source.",
         "operationId": "get_usage_stats",
         "parameters": [
           {
@@ -54916,6 +55571,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/models": {
       "get": {
+        "description": "Return conversation counts by model and the total for this tenant.",
         "operationId": "get_model_distribution",
         "parameters": [
           {
@@ -54963,6 +55619,7 @@
     },
     "/v1/tenants/{tenant_id}/chat/usage/tenant": {
       "get": {
+        "description": "Return token consumption aggregated across users in this tenant.",
         "operationId": "chat_get_tenant_usage",
         "parameters": [
           {
@@ -55212,7 +55869,7 @@
     },
     "/v1/tenants/{tenant_id}/contracts/{contract_id}": {
       "delete": {
-        "description": "Delete a contract and all its bindings.",
+        "description": "Delete a contract and all its bindings, and tell in `gateways` where it is still served.\n\nNothing is deleted on the gateways: the control plane cannot prove that it published what they serve.",
         "operationId": "delete_contract",
         "parameters": [
           {
@@ -55236,7 +55893,14 @@
           }
         ],
         "responses": {
-          "204": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteContractResponse"
+                }
+              }
+            },
             "description": "Successful Response"
           },
           "422": {
@@ -56702,6 +57366,7 @@
     },
     "/v1/tenants/{tenant_id}/deployments/{deployment_id}/rollback": {
       "post": {
+        "deprecated": true,
         "description": "Rollback a deployment to a previous version",
         "operationId": "rollback_deployment",
         "parameters": [
@@ -60594,6 +61259,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Check Drift",
         "tags": [
           "reconciliation"
@@ -60637,6 +61307,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Status",
         "tags": [
           "reconciliation"
@@ -60680,6 +61355,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Trigger Reconciliation",
         "tags": [
           "reconciliation"
@@ -61136,6 +61816,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Resolve Skills",
         "tags": [
           "Skills"
@@ -61182,6 +61867,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Delete Skill",
         "tags": [
           "Skills"
@@ -61233,6 +61923,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Get Skill",
         "tags": [
           "Skills"
@@ -61294,6 +61989,11 @@
             "description": "Validation Error"
           }
         },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
         "summary": "Update Skill",
         "tags": [
           "Skills"
@@ -62438,6 +63138,25 @@
               "description": "Filter by environment",
               "title": "Environment"
             }
+          },
+          {
+            "description": "Filter by trace trigger source",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "envoy",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by trace trigger source",
+              "title": "Source"
+            }
           }
         ],
         "responses": {
@@ -62468,6 +63187,92 @@
           }
         ],
         "summary": "List Traces",
+        "tags": [
+          "Traces"
+        ]
+      }
+    },
+    "/v1/traces/export": {
+      "get": {
+        "description": "Download recent traces visible to the caller as CSV.",
+        "operationId": "export_traces_csv",
+        "parameters": [
+          {
+            "description": "Filter by trace trigger source",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "envoy",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by trace trigger source",
+              "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Filter by environment",
+            "in": "query",
+            "name": "environment",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by environment",
+              "title": "Environment"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Export Traces Csv",
         "tags": [
           "Traces"
         ]
@@ -62597,6 +63402,27 @@
       "get": {
         "description": "Get currently running traces (in_progress status).\n\nUseful for real-time monitoring dashboards.\nTenant isolation: non-admin users see only their tenant's traces.",
         "operationId": "get_live_traces",
+        "parameters": [
+          {
+            "description": "Filter by trace trigger source",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "envoy",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by trace trigger source",
+              "title": "Source"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -62607,6 +63433,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [
@@ -62624,6 +63460,27 @@
       "get": {
         "description": "Get pipeline trace statistics.\n\nReturns aggregated metrics about pipeline executions.\nTenant isolation: non-admin users see only their tenant's stats.",
         "operationId": "get_trace_stats",
+        "parameters": [
+          {
+            "description": "Filter by trace trigger source",
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "envoy",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Filter by trace trigger source",
+              "title": "Source"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -62634,6 +63491,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
         "security": [

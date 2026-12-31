@@ -12,7 +12,7 @@ from ..auth import Permission, User, get_current_user, require_permission, requi
 from ..config import settings
 from ..database import get_db
 from ..models.subscription import Subscription, SubscriptionStatus
-from ..repositories.subscription import SubscriptionRepository
+from ..repositories.subscription import SubscriptionConflict, SubscriptionRepository
 from ..repositories.tenant import TenantRepository
 from ..schemas.pagination import PaginatedResponse
 from ..services.api_key import APIKeyService
@@ -25,8 +25,7 @@ router = APIRouter(prefix="/v1/tenants/{tenant_id}/applications", tags=["Applica
 
 def _demo_mode_enabled(request: Request) -> bool:
     return (
-        bool(getattr(settings, "STOA_DISABLE_AUTH", False))
-        and request.headers.get("x-demo-mode", "").lower() == "true"
+        bool(getattr(settings, "STOA_DISABLE_AUTH", False)) and request.headers.get("x-demo-mode", "").lower() == "true"
     )
 
 
@@ -263,9 +262,13 @@ async def subscribe_to_api(
     db: AsyncSession = Depends(get_db),
 ):
     """Subscribe application to an API."""
+    repo = SubscriptionRepository(db)
+    try:
+        await repo.lock_api(tenant_id, api_id)
+    except SubscriptionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if _demo_mode_enabled(request) and app_id.startswith(f"demo-{tenant_id}-"):
         api_key, api_key_hash, api_key_prefix = APIKeyService.generate_key()
-        repo = SubscriptionRepository(db)
         application_name = app_id.removeprefix(f"demo-{tenant_id}-")
         subscription = Subscription(
             application_id=app_id,
@@ -306,7 +309,6 @@ async def subscribe_to_api(
 
     if request.headers.get("x-demo-mode", "").lower() == "true":
         api_key, api_key_hash, api_key_prefix = APIKeyService.generate_key()
-        repo = SubscriptionRepository(db)
         subscription = Subscription(
             application_id=app_id,
             application_name=client.get("name") or client.get("clientId") or app_id,

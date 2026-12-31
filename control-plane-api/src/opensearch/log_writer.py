@@ -12,8 +12,8 @@ See CAB-1682 for architectural context.
 """
 
 import asyncio
-import contextlib
 import logging
+import re
 import time
 from datetime import UTC, datetime
 
@@ -49,9 +49,16 @@ TELEMETRY_CIRCUIT_BREAKER = Gauge(
 
 BATCH_SIZE = 500
 FLUSH_INTERVAL = 5.0  # seconds
+SHUTDOWN_TIMEOUT = 2.0  # seconds, including any in-flight write
 MAX_FAILURES = 5
 RECOVERY_TIMEOUT = 30.0  # seconds
 BACKPRESSURE_LIMIT = 10_000
+
+
+def _index_part(value: object, max_length: int, fallback: str) -> str:
+    """Return ``value`` when it can be part of an index name, else ``fallback``."""
+    usable = isinstance(value, str) and len(value) <= max_length and re.fullmatch(r"[a-z0-9._-]+", value)
+    return str(value) if usable else fallback
 
 
 class LogWriter:
@@ -66,30 +73,57 @@ class LogWriter:
         self._circuit_opened_at: float = 0.0
         self._flush_task: asyncio.Task | None = None
         self._running = False
+        self._shutdown_pending: int | None = None
+        self._shutdown_failed = False
 
     def set_client(self, client) -> None:
         self._client = client
 
     async def start(self) -> None:
+        self._shutdown_pending = None
+        self._shutdown_failed = False
         self._running = True
         self._flush_task = asyncio.create_task(self._periodic_flush())
         logger.info("LogWriter started (batch=%d, flush_interval=%.1fs)", BATCH_SIZE, FLUSH_INTERVAL)
 
     async def stop(self) -> None:
+        if self._shutdown_pending is not None:
+            return
         self._running = False
-        if self._flush_task:
-            self._flush_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._flush_task
-        await self.flush()
+        # Count only acknowledged entries as delivered, including a batch already in flight.
+        self._shutdown_pending = len(self._buffer)
+        deadline = asyncio.get_running_loop().time() + SHUTDOWN_TIMEOUT
+        drain = asyncio.create_task(self._drain(deadline))
+        try:
+            # A transport may take time to unwind cancellation. Do not wait for that cleanup.
+            done, _ = await asyncio.wait({drain}, timeout=SHUTDOWN_TIMEOUT)
+            if done:
+                drain.result()
+        finally:
+            drain.cancel()
+            if self._flush_task:
+                self._flush_task.cancel()
+            if self._shutdown_pending:
+                logger.warning("LogWriter shutdown dropped %d unconfirmed entries", self._shutdown_pending)
+            self._buffer = []
+            TELEMETRY_BUFFER_SIZE.set(0)
         logger.info("LogWriter stopped")
+
+    async def _drain(self, deadline: float) -> None:
+        async with self._lock:
+            while self._buffer and not self._shutdown_failed and asyncio.get_running_loop().time() < deadline:
+                await self._do_flush()
 
     def buffer_count(self) -> int:
         return len(self._buffer)
 
     async def add(self, entries: list[dict]) -> bool:
-        """Add log entries to the buffer. Returns False if backpressure limit reached."""
+        """Add log entries to the buffer. Refuse new entries during shutdown or at the buffer limit."""
+        if self._shutdown_pending is not None:
+            return False
         async with self._lock:
+            if self._shutdown_pending is not None:
+                return False
             if len(self._buffer) + len(entries) > BACKPRESSURE_LIMIT:
                 logger.warning(
                     "Backpressure limit reached (%d + %d > %d), rejecting entries",
@@ -109,14 +143,15 @@ class LogWriter:
 
     async def flush(self) -> None:
         async with self._lock:
-            await self._do_flush()
+            if self._shutdown_pending is None:
+                await self._do_flush()
 
     async def _periodic_flush(self) -> None:
         while self._running:
             await asyncio.sleep(FLUSH_INTERVAL)
             try:
                 async with self._lock:
-                    if self._buffer:
+                    if self._running and self._buffer:
                         await self._do_flush()
             except Exception as e:
                 logger.error("Periodic flush error: %s", e)
@@ -140,23 +175,34 @@ class LogWriter:
             TELEMETRY_BUFFER_SIZE.set(0)
             return
 
-        batch = self._buffer[:BATCH_SIZE]
+        buffer = self._buffer
+        batch = buffer[:BATCH_SIZE]
         start = time.perf_counter()
 
         try:
             body = self._build_bulk_body(batch)
             result = await self._client.bulk(body=body)
+            if buffer is not self._buffer:  # Shutdown expired during this request.
+                return
 
             duration = time.perf_counter() - start
             TELEMETRY_BULK_WRITE_DURATION.observe(duration)
 
+            error_count = 0
             if result.get("errors"):
-                error_count = sum(1 for item in result.get("items", []) if "error" in item.get("index", {}))
+                # A partial response confirms only successful items present in the reply.
+                results = (item.get("index", {}) for item in result.get("items", [])[: len(batch)])
+                error_count = len(batch) - sum(
+                    1 for action in results if "error" not in action and 200 <= action.get("status", 0) < 300
+                )
                 logger.warning("Bulk write partial failure: %d/%d errors", error_count, len(batch))
                 TELEMETRY_BULK_WRITES.labels(status="partial_error").inc()
             else:
                 TELEMETRY_BULK_WRITES.labels(status="success").inc()
 
+            if self._shutdown_pending is not None:
+                self._shutdown_pending -= len(batch) - error_count
+                self._shutdown_failed = bool(result.get("errors"))
             self._buffer = self._buffer[len(batch) :]
             TELEMETRY_BUFFER_SIZE.set(len(self._buffer))
             self._consecutive_failures = 0
@@ -167,9 +213,15 @@ class LogWriter:
                 logger.info("Circuit breaker closed — OpenSearch recovered")
 
         except Exception as e:
+            if buffer is not self._buffer:
+                return
             duration = time.perf_counter() - start
             TELEMETRY_BULK_WRITE_DURATION.observe(duration)
             TELEMETRY_BULK_WRITES.labels(status="error").inc()
+
+            if self._shutdown_pending is not None:
+                self._shutdown_failed = True
+                return
 
             self._consecutive_failures += 1
             logger.error(
@@ -198,8 +250,8 @@ class LogWriter:
         lines = []
         for entry in entries:
             ts = entry.get("timestamp", datetime.now(UTC).isoformat())
-            gateway_type = entry.get("gateway_type", "unknown")
-            tenant_id = entry.get("tenant_id", "platform")
+            gateway_type = _index_part(entry.get("gateway_type"), 64, "unknown")
+            tenant_id = _index_part(entry.get("tenant_id"), 128, "platform")
 
             date_str = ts.strftime("%Y.%m.%d") if isinstance(ts, datetime) else ts[:10].replace("-", ".")
 

@@ -108,7 +108,14 @@ All settings via `STOA_*` env vars or `config.yaml`. See `.env.example` for the 
 Key variables:
 - `STOA_KEYCLOAK_URL` / `STOA_KEYCLOAK_REALM` — Authentication
 - `STOA_CONTROL_PLANE_URL` — Control Plane API for tool sync
-- `STOA_SUBSCRIPTION_CACHE_TTL_SECS` — Longest delay before a revoked or suspended subscription or consumer key is refused (default 10, from 5 to 300). Past it, calls are refused while the control plane is unreachable. With `STOA_KAFKA_ENABLED=true` and the `kafka` feature, a revocation or suspension announced by the control plane applies at once
+- `STOA_SUBSCRIPTION_CACHE_TTL_SECS` — Maximum age of a successful API key check
+  (default 5 seconds, range 5–300). The same limit applies to OAuth2 subscription
+  checks when snapshots are disabled. The clock starts when the lookup begins.
+  With the `kafka` feature and `STOA_KAFKA_ENABLED=true`, revocation and suspension
+  events invalidate cached decisions immediately.
+  After expiry, the next request waits for a new check and fails closed if the
+  control plane is unavailable. The 5-second HTTP timeout is separate, so the
+  default cache lifetime plus a timed-out check can reach 10 seconds.
 - `STOA_GATEWAY_MODE` — Deployment mode (edge-mcp, sidecar, proxy, shadow)
 - `STOA_MCP_AUDIENCE` — Audience required on MCP tokens. No default; the gateway refuses to start in `prod` without it
 - `STOA_MCP_ANONYMOUS_HANDSHAKE` — Answer `initialize` and `ping` without a token (default `false`: they return 401 like every MCP method)
@@ -236,8 +243,10 @@ Two independent limits apply to tool calls:
 | User quota | `STOA_QUOTA_*`, off unless `STOA_QUOTA_ENFORCEMENT_ENABLED=true` | JWT `sub` |
 
 The user quota has one set of counters for every transport. On the MCP REST routes
-each request counts. On `POST /mcp`, `POST /mcp/sse` and `/mcp/ws` only `tools/call`
-counts: the gateway answers the handshake, notifications and catalogue methods itself,
+each authenticated request counts, listings such as `GET /mcp/v1/tools` and
+`POST /mcp/tools/list` included. Sub-accounts whose tokens carry the same `sub` share this
+quota and keep their own tool allowlists. On `POST /mcp`, `POST /mcp/sse` and `/mcp/ws`
+only `tools/call` counts: the gateway answers the handshake, notifications and catalogue methods itself,
 and MCP clients send them on their own. Each `tools/call` entry of a batch counts.
 
 A refused call gets HTTP `429` with `Retry-After` in seconds. The tenant rate limit and

@@ -4,6 +4,7 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -127,24 +128,38 @@ func (c *Client) GetContract(id string) (*types.Contract, error) {
 	return &result, nil
 }
 
-// DeleteContract deletes a contract by ID
-func (c *Client) DeleteContract(id string) error {
+// ErrDeletedUnreadableAnswer means that the API deleted the contract, but that
+// its answer does not tell where the contract is still served.
+var ErrDeletedUnreadableAnswer = errors.New("contract deleted, but the answer of the API could not be read")
+
+// DeleteContract deletes a contract by ID and tells where it may still be served.
+// An older API answers 204 without a body: the response then lists no gateway.
+func (c *Client) DeleteContract(id string) (*types.DeleteContractResponse, error) {
 	resp, err := c.do("DELETE", fmt.Sprintf("/v1/tenants/%s/contracts/%s", c.tenant, id), nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return fmt.Errorf("contract %q not found", id)
+		return nil, fmt.Errorf("contract %q not found", id)
 	}
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
+	if resp.StatusCode == http.StatusNoContent {
+		return &types.DeleteContractResponse{ID: id}, nil
+	}
+
+	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("API error (%d): %s", resp.StatusCode, string(body))
 	}
 
-	return nil
+	var result types.DeleteContractResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrDeletedUnreadableAnswer, err)
+	}
+
+	return &result, nil
 }
 
 // ---- Service Account Methods (CAB-2053) ----

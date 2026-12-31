@@ -116,26 +116,24 @@ async def test_semaphore_limits_concurrency():
 
 @pytest.mark.asyncio
 async def test_list_apis_parallel_is_parallel():
-    """Verify parallel execution is faster than sequential"""
+    """Each fetch waits for another one: sequential calls would never finish."""
     service = GitLabService()
     service._project = MagicMock()
     service._project.repository_tree.return_value = [
         {"name": f"api-{i}", "type": "tree"} for i in range(10)
     ]
 
-    async def slow_get_api(tenant, api_id):
-        await asyncio.sleep(0.05)
+    together = asyncio.Barrier(2)
+
+    async def paired_get_api(tenant, api_id):
+        await together.wait()
         return {"id": api_id, "name": api_id}
 
-    service.get_api = slow_get_api
+    service.get_api = paired_get_api
 
-    start = time.time()
-    result = await service.list_apis_parallel("demo")
-    elapsed = time.time() - start
+    result = await asyncio.wait_for(service.list_apis_parallel("demo"), timeout=5)
 
     assert len(result) == 10
-    # Sequential would be ~500ms, parallel should be ~50ms
-    assert elapsed < 0.3, f"Should be parallel, took {elapsed:.2f}s"
 
 
 @pytest.mark.asyncio

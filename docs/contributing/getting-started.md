@@ -15,7 +15,7 @@ repository; the file that defines it is cited next to it.
   [`.github/ISSUE_TEMPLATE/`](../../.github/ISSUE_TEMPLATE/) (bug report,
   feature request, docs improvement, question). Security findings go to the
   address in [SECURITY.md](../../SECURITY.md), never to a public issue.
-- Every pull request needs one maintainer approval
+- Your pull request needs one maintainer approval
   ([GOVERNANCE.md](../../GOVERNANCE.md#code-changes)); reviewers are assigned
   through [`.github/CODEOWNERS`](../../.github/CODEOWNERS).
 - Keep changes small. Aim to keep a pull request under 300 changed lines

@@ -229,20 +229,18 @@ def test_regenerate_secret(mock_kc):
 
 
 @patch("src.routers.applications.keycloak_service")
-def test_subscribe(mock_kc):
+def test_subscribe(mock_kc, client_as_tenant_admin):
     mock_kc.get_client_by_id = AsyncMock(return_value=_make_kc_client())
     mock_kc.update_client = AsyncMock(return_value=True)
-    client = TestClient(_build_test_app())
-    resp = client.post(f"{BASE}/kc-uuid-1/subscribe/api-123")
+    resp = client_as_tenant_admin.post(f"{BASE}/kc-uuid-1/subscribe/api-123")
     assert resp.status_code == 200
     assert "subscribed" in resp.json()["message"]
 
 
 @patch("src.routers.applications.keycloak_service")
-def test_subscribe_duplicate(mock_kc):
+def test_subscribe_duplicate(mock_kc, client_as_tenant_admin):
     mock_kc.get_client_by_id = AsyncMock(return_value=_make_kc_client(api_subscriptions=["api-123"]))
-    client = TestClient(_build_test_app())
-    resp = client.post(f"{BASE}/kc-uuid-1/subscribe/api-123")
+    resp = client_as_tenant_admin.post(f"{BASE}/kc-uuid-1/subscribe/api-123")
     assert resp.status_code == 409
 
 

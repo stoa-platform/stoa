@@ -72,11 +72,24 @@ arguments. This applies to built-in, contract and federated tools. A listing app
   `stoa_cache_*` tools need the `cpi-admin` role. A composed tool needs the checks of all
   its steps to pass.
 
-A listing writes no decision record and uses no rate limit or budget. It does not promise
-that a call succeeds:
+The limits are not the same for the methods and for the `stoa_tools` tool:
+
+- `tools/list`, `resources/list` and `resources/read` write no call decision record and
+  spend no tool budget. On the MCP REST routes, with user quotas enabled, each
+  authenticated request counts toward the user's quota, listings included. On `POST /mcp`,
+  `POST /mcp/sse` and `/mcp/ws` only `tools/call` counts, so these methods are free there.
+- `stoa_tools` runs through `tools/call`. It counts toward every limit and writes a
+  decision record, like any other tool.
+
+The user quota is counted per JWT `sub`: sub-accounts whose tokens carry the same `sub`
+share it. A separate rate limit applies to `tools/call` on every transport. It is counted
+per tenant, or per tenant and sub-account for a federated caller. See
+[Rate limits and quotas on MCP tool calls](../README.md#rate-limits-and-quotas-on-mcp-tool-calls).
+
+A listing does not guarantee that a call will succeed:
 
 - Tools that need human approval stay listed.
-- Checks on the arguments, rate limits, budgets, guardrails and open circuits apply only to
+- Argument checks, tool rate limits, budgets, guardrails and open circuits apply only to
   the call. So do refusals by the Control Plane or by the backend of a tool.
 - Tools that the gateway relays to the Control Plane stay listed when the Control Plane
   itself asks for the list, although it cannot call them through the gateway.

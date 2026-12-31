@@ -76,6 +76,7 @@ def _make_server_orm(**overrides) -> MagicMock:
     server = MagicMock()
     server.id = uuid.uuid4()
     server.name = overrides.get("name", "test-server")
+    server.tenant_id = None  # The platform, like _make_server_data.
     server.tools = overrides.get("tools", [])
     server.sync_status = overrides.get("sync_status", MCPServerSyncStatus.SYNCED)
     server.sync_error = overrides.get("sync_error")

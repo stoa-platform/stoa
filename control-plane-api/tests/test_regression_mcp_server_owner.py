@@ -176,11 +176,23 @@ async def test_regression_mcp_server_malformed_tools_change_nothing(db, service,
     assert [(tool.name, tool.enabled) for tool in after.tools] == [("acme-tool", True)]
 
 
-async def test_regression_mcp_server_malformed_tools_are_explained(db):
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ({"field": "private-marker"}, "tool[1]: invalid name (type: dict)"),
+        ("private-marker", "tool[1]: duplicate name"),
+    ],
+)
+async def test_regression_mcp_server_malformed_tools_are_explained(
+    db: AsyncSession, caplog: pytest.LogCaptureFixture, name: dict | str, expected: str
+) -> None:
     git = Git("acme")
-    git.declared["acme"]["tools"] = [{"name": "twice"}, {"name": "twice"}]
+    git.declared["acme"]["tools"] = [{"name": "private-marker"}, {"name": name}]
     answer = await trigger_server_sync("acme", NAME, user=MagicMock(), db=db, git=git)
-    assert (answer.success, answer.errors) == (False, ["Tool name missing, malformed or declared twice: 'twice'"])
+    assert "private-marker" not in answer.model_dump_json()
+    assert "private-marker" not in caplog.text
+    assert (answer.success, answer.errors) == (False, [expected])
+    assert expected in caplog.text
 
 
 async def test_regression_mcp_server_sync_hides_internal_errors(db):

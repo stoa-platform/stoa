@@ -66,10 +66,12 @@ def declared_tools(tools_data: list[dict] | None) -> dict[str, dict]:
     if not isinstance(tools_data, list) or not all(isinstance(tool, dict) for tool in tools_data):
         raise DeclarationError("Tools must be a list of objects")
     tools: dict[str, dict] = {}
-    for tool in tools_data:
+    for index, tool in enumerate(tools_data):
         name = tool.get("name")
-        if not isinstance(name, str) or not name.strip() or name in tools:
-            raise DeclarationError(f"Tool name missing, malformed or declared twice: {name!r:.80}")
+        if not isinstance(name, str) or not name.strip():
+            raise DeclarationError(f"tool[{index}]: invalid name (type: {type(name).__name__})")
+        if name in tools:
+            raise DeclarationError(f"tool[{index}]: duplicate name")
         tools[name] = tool
     return tools
 

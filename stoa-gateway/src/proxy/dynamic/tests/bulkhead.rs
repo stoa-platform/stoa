@@ -207,7 +207,7 @@ async fn regression_cab3110_jwt_identity_uses_issuer_and_client() {
     for azp in ["alpha", "beta"] {
         Mock::given(method("POST")).and(path("/v1/subscriptions/validate-subscription"))
         .and(body_json(json!({"oauth_client_id":azp,"api_id":route.id})))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"valid":true,"api_id":route.id,"tenant_id":"demo","subscription_id":"sub","oauth_client_id":azp,"expires_at":null}))).mount(&cp).await;
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"valid":true,"api_id":route.id,"tenant_id":"demo","subscription_id":"sub","oauth_client_id":azp,"security_profile":"oauth2_public","expires_at":null}))).mount(&cp).await;
     }
     state.route_registry.upsert(route);
     let jwt = |azp: &str, sub: &str| {

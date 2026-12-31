@@ -1245,7 +1245,7 @@ mod tests {
             .and(body_json(body))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "valid": true, "tenant_id": "demo", "subscription_id": "sub",
-                "oauth_client_id": "consumer", "api_id": "orders", "expires_at": null
+                "oauth_client_id": "consumer", "api_id": "orders", "security_profile": "oauth2_public", "expires_at": null
             })))
             .expect(1)
             .mount(server)

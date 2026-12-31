@@ -25,10 +25,8 @@ if [[ "$COMMAND" =~ ^[[:space:]]*DISABLE_COUNCIL_GATE=1[[:space:]]+ ]]; then
   COMMAND=${COMMAND#*DISABLE_COUNCIL_GATE=1}
 fi
 
-# Only trigger on git push commands (not force push — that's already blocked)
-if ! echo "$COMMAND" | grep -qE '^\s*git\s+push\b'; then
-  exit 0
-fi
+# Cheap filter for most commands; pre_push_target.py decides if this really is a push.
+[[ "$COMMAND" == *git*push* || "$COMMAND" == *push*git* ]] || exit 0
 
 # Skip if env flag set (for re-push after fix)
 if echo "$COMMAND" | grep -q "SKIP_QUALITY_GATE"; then
@@ -41,9 +39,15 @@ INSTANCE_COUNT=$(pgrep -fc "claude" 2>/dev/null || echo 0)
 [ "$INSTANCE_COUNT" -gt "$MAX_INSTANCES" ] && exit 0
 
 # --- Detect changed components vs main ---
-REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || echo "")
+# The helper checks the target against the hook's own worktree list before we change directory.
+SESSION_DIR=$(echo "$INPUT" | jq -r '.cwd // empty')
+if ! REPO_ROOT=$(python3 -I -B "$(dirname "$0")/pre_push_target.py" "$SESSION_DIR" <<< "$COMMAND"); then
+  echo "🚫 Push BLOCKED — run it alone, from the checkout to push:" >&2
+  echo "  git -C /absolute/path/to/checkout push -u origin HEAD" >&2
+  exit 2
+fi
 [ -z "$REPO_ROOT" ] && exit 0
-cd "$REPO_ROOT"
+cd -- "$REPO_ROOT" || exit 2
 
 MERGE_BASE=$(git merge-base HEAD origin/main 2>/dev/null || echo "HEAD~1")
 CHANGED_FILES=$(git diff --name-only "$MERGE_BASE"...HEAD 2>/dev/null || git diff --name-only HEAD~1 HEAD 2>/dev/null || echo "")
@@ -95,11 +99,11 @@ FAILURES=""
 CHECKS_RUN=0
 
 run_check() {
-  local label="$1"
-  shift
+  local label="$1" directory="$2"
+  shift 2
   CHECKS_RUN=$((CHECKS_RUN + 1))
   echo "⏳ [$label] running..." >&2
-  if eval "$@" >/dev/null 2>&1; then
+  if (cd -- "$REPO_ROOT/$directory" && "$@") >/dev/null 2>&1; then
     echo "✅ [$label] passed" >&2
   else
     echo "❌ [$label] FAILED" >&2
@@ -115,33 +119,33 @@ if [ "$HAS_PYTHON_API" = "true" ]; then
   # black removed: CI does NOT run black (reusable-python-ci.yml only runs ruff + mypy).
   # src/ has 83 pre-existing black violations that CI tolerates — hook should not be
   # stricter than CI.
-  run_check "api:ruff" "cd $REPO_ROOT/control-plane-api && ruff check src/"
+  run_check "api:ruff" control-plane-api ruff check src/
 fi
 
 # Console (control-plane-ui)
 if [ "$HAS_CONSOLE" = "true" ]; then
-  run_check "ui:lint" "cd $REPO_ROOT/control-plane-ui && npm run lint 2>&1"
-  run_check "ui:format" "cd $REPO_ROOT/control-plane-ui && npm run format:check 2>&1"
-  run_check "ui:tsc" "cd $REPO_ROOT/control-plane-ui && npx tsc -p tsconfig.app.json --noEmit 2>&1"
+  run_check "ui:lint" control-plane-ui npm run lint
+  run_check "ui:format" control-plane-ui npm run format:check
+  run_check "ui:tsc" control-plane-ui npx tsc -p tsconfig.app.json --noEmit
 fi
 
 # Portal
 if [ "$HAS_PORTAL" = "true" ]; then
-  run_check "portal:lint" "cd $REPO_ROOT/portal && npm run lint 2>&1"
-  run_check "portal:format" "cd $REPO_ROOT/portal && npm run format:check 2>&1"
-  run_check "portal:tsc" "cd $REPO_ROOT/portal && npx tsc -p tsconfig.app.json --noEmit 2>&1"
+  run_check "portal:lint" portal npm run lint
+  run_check "portal:format" portal npm run format:check
+  run_check "portal:tsc" portal npx tsc -p tsconfig.app.json --noEmit
 fi
 
 # Rust (stoa-gateway)
 if [ "$HAS_GATEWAY" = "true" ]; then
-  run_check "gateway:fmt" "cd $REPO_ROOT/stoa-gateway && cargo fmt --check 2>&1"
-  run_check "gateway:clippy" "cd $REPO_ROOT/stoa-gateway && RUSTFLAGS=-Dwarnings cargo clippy --all-targets --all-features -- -D warnings 2>&1"
+  run_check "gateway:fmt" stoa-gateway cargo fmt --check
+  run_check "gateway:clippy" stoa-gateway env RUSTFLAGS=-Dwarnings cargo clippy --all-targets --all-features -- -D warnings
 fi
 
 # E2E / UI: axe-core smoke (only if Console changed, fast ~10s)
 if [ "$HAS_CONSOLE" = "true" ] || [ "$HAS_E2E" = "true" ]; then
   if [ -f "$REPO_ROOT/e2e/smoke-mock/a11y-axe.smoke.ts" ]; then
-    run_check "a11y:axe" "cd $REPO_ROOT/e2e && npx playwright test --config=smoke-mock/playwright.config.ts a11y-axe --reporter=null 2>&1"
+    run_check "a11y:axe" e2e npx playwright test --config=smoke-mock/playwright.config.ts a11y-axe --reporter=null
   fi
 fi
 

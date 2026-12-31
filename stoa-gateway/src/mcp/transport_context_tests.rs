@@ -4794,6 +4794,399 @@ mod human_approval {
         f
     }
 
+    mod idempotency {
+        use super::*;
+        use futures::FutureExt;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio::time::timeout;
+
+        const REST: &str = "/mcp/tools/call";
+        const KEY: &str = "Idempotency-Key";
+        const LIMIT: Duration = Duration::from_secs(5);
+
+        fn request(f: &Fixture, uri: &str, claims: Value) -> axum::http::request::Builder {
+            Request::post(uri)
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {}", f.token(claims)))
+        }
+
+        fn call(
+            f: &Fixture,
+            uri: &str,
+            key: &str,
+            rpc: &Value,
+            session: &str,
+        ) -> impl std::future::Future<Output = (u16, Value)> + 'static {
+            let mut req = request(f, uri, json!({})).header(KEY, key);
+            if !session.is_empty() {
+                req = req.header("Mcp-Session-Id", session);
+            }
+            let response = send_raw(f, req, if uri == REST { &rpc["params"] } else { rpc });
+            async move {
+                let (status, _, body) = timeout(LIMIT, response).await.unwrap();
+                (status, body)
+            }
+        }
+
+        async fn answer(f: &Fixture, session: &str, prompt: &Value, approve: bool) -> u16 {
+            let req =
+                request(f, "/mcp/v1/tools/invoke", json!({})).header("Mcp-Session-Id", session);
+            let result = if approve {
+                json!({"action":"accept","content":{"approved":true}})
+            } else {
+                json!({"action":"decline"})
+            };
+            send_raw(
+                f,
+                req,
+                &json!({"jsonrpc":"2.0","id":prompt["id"],"result":result}),
+            )
+            .await
+            .0
+        }
+
+        async fn approve(f: &Fixture, key: &str, accept: bool) -> Value {
+            let (id, mut stream) =
+                open_stream(&crate::build_router(f.state.clone()), &f.token(json!({}))).await;
+            let response = tokio::spawn(call(f, REST, key, &rpc_call("legacy_echo"), &id));
+            assert_eq!(
+                answer(f, &id, &next_prompt(&mut stream).await, accept).await,
+                202
+            );
+            let (status, body) = response.await.unwrap();
+            assert_eq!(status, if accept { 200 } else { 403 }, "{body}");
+            body
+        }
+
+        #[tokio::test]
+        async fn regression_approval_replay_while_pending() {
+            let f = bound(true, 2, json!({})).await;
+            let (id, mut stream) =
+                open_stream(&crate::build_router(f.state.clone()), &f.token(json!({}))).await;
+            let start = |key| tokio::spawn(call(&f, REST, key, &rpc_call("echo_tool"), &id));
+            let a = start("a");
+            let first = next_prompt(&mut stream).await;
+            let b = start("b");
+            let second = next_prompt(&mut stream).await;
+            assert_ne!(first["id"], second["id"]);
+            assert_eq!(answer(&f, &id, &first, true).await, 202);
+            assert_eq!(a.await.unwrap().0, 200);
+            assert_eq!(answer(&f, &id, &first, true).await, 403);
+            assert!(!b.is_finished());
+            assert_eq!(answer(&f, &id, &second, true).await, 202);
+            assert_eq!(b.await.unwrap().0, 200);
+        }
+
+        #[tokio::test]
+        async fn regression_distinct_keys_identical_args() {
+            let f = bound(true, 2, json!({})).await;
+            approve(&f, "a", true).await;
+            approve(&f, "b", true).await;
+        }
+
+        #[tokio::test]
+        async fn regression_retry_same_key() {
+            let f = bound(true, 1, json!({})).await;
+            let key = "test-key-not-for-journal";
+            let first = approve(&f, key, true).await;
+            for name in ["legacy_echo", "echo_tool"] {
+                let (status, replay) = call(&f, REST, key, &rpc_call(name), "").await;
+                assert_eq!(status, 200, "{replay}");
+                assert_eq!(replay["content"], first["content"]);
+                assert_ne!(replay["_meta"], first["_meta"]);
+            }
+            let records = journal_records(f.state.config.decisions_dir.as_deref().unwrap());
+            assert_eq!(records.len(), 3);
+            assert!(!json!(records).to_string().contains(key));
+            assert_eq!(f.state.audit_forwarder.as_ref().unwrap().queued(), 1);
+        }
+
+        #[tokio::test]
+        async fn declined_key_can_be_approved_later() {
+            let f = bound(true, 1, json!({})).await;
+            approve(&f, "a", false).await;
+            approve(&f, "a", true).await;
+        }
+
+        #[tokio::test]
+        async fn invalid_keys() {
+            let f = bound(true, 0, json!({})).await;
+            let rpc = rpc_call("echo_tool");
+            for key in ["", "a b", "\t", &"x".repeat(257), "duplicate"] {
+                let mut req = request(&f, REST, json!({})).header(KEY, key);
+                if key == "duplicate" {
+                    req = req.header(KEY, key);
+                }
+                assert_eq!(send_raw(&f, req, &rpc["params"]).await.0, 400);
+            }
+        }
+
+        fn post_tool(f: &Fixture, name: &str, url: String) {
+            let tool = DynamicTool::new(name, "probe", url, "POST", empty_schema(), "tenant-a");
+            replace_tool(f, tool.into_public());
+        }
+
+        async fn numbered(count: u64) -> Fixture {
+            let f = shared_tool_fixture().await;
+            post_tool(&f, "echo_tool", format!("{}/number", f.server.uri()));
+            let n = std::sync::atomic::AtomicUsize::new(1);
+            Mock::given(method("POST"))
+                .and(path("/number"))
+                .respond_with(move |_: &wiremock::Request| {
+                    ResponseTemplate::new(200).set_body_string(
+                        n.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                            .to_string(),
+                    )
+                })
+                .expect(count)
+                .mount(&f.server)
+                .await;
+            f
+        }
+
+        #[tokio::test]
+        async fn regression_retry_returns_saved_result() {
+            let f = numbered(1).await;
+            let mut rpc = rpc_call("echo_tool");
+            for (id, uri) in [(1, "/mcp"), (2, "/mcp"), (3, "/mcp/sse")] {
+                rpc["id"] = json!(id);
+                let (_, body) = call(&f, uri, "a", &rpc, "").await;
+                assert_eq!(body["id"], id);
+                assert_eq!(body["result"]["content"][0]["text"], "1", "{body}");
+            }
+        }
+
+        #[tokio::test]
+        async fn batch_and_v1_share_completed_errors() {
+            let f = Fixture::new(|_| {}).await;
+            register_native_tools(&f.state);
+            let name = "stoa_api_spec";
+            let permissions = vec![permission(name, true), permission("echo_tool", true)];
+            override_permissions(&f, permissions).await;
+            let mut rpc = rpc_call(name); // Missing api_id
+            let (status, error) = call(&f, REST, "a", &rpc, "").await;
+            assert_eq!(status, 500);
+            assert!(error.to_string().contains("Invalid arguments"));
+            let invoke = json!({"tool":name,"arguments":rpc["params"]["arguments"]});
+            let (code, replay) = call(&f, "/mcp/v1/tools/invoke", "a", &invoke, "").await;
+            assert_eq!(code, status);
+            assert_eq!(error["content"], replay["content"]);
+            assert_eq!(replay["isError"], true);
+            rpc["params"]["arguments"] = json!({});
+            let batch = json!([rpc, rpc_call("echo_tool")]);
+            let (_, body) = call(&f, "/mcp", "a", &batch, "").await;
+            assert_eq!(body[0]["error"]["data"]["httpStatus"], 409, "{body}");
+            assert!(body[1]["result"].is_object(), "{body}");
+        }
+
+        #[tokio::test]
+        async fn replay_checks_caller_and_bypasses_semantic_cache() {
+            let f = Fixture::new(|_| {}).await;
+            register_native_tools(&f.state);
+            let name = "stoa_platform_health";
+            override_permissions(&f, vec![permission(name, true)]).await;
+            let rpc = rpc_call(name);
+            let args = &rpc["params"]["arguments"];
+            let cache = &f.state.semantic_cache;
+            cache.put(name, "tenant-a", args, json!("sentinel")).await;
+            for (role, expected) in [("viewer", 403), ("cpi-admin", 200), ("viewer", 403)] {
+                let claims = json!({"realm_access":{"roles":[role]}});
+                let req = request(&f, REST, claims).header(KEY, "a");
+                let (status, _, body) = send_raw(&f, req, &rpc["params"]).await;
+                assert_eq!(status, expected, "{body}");
+            }
+            assert_eq!(cache.stats().hits, 0);
+            assert_eq!(
+                cache.get(name, "tenant-a", args).await.unwrap().result,
+                "sentinel"
+            );
+        }
+
+        #[tokio::test]
+        async fn key_scoped_to_caller() {
+            let f = numbered(4).await;
+            let callers = [
+                json!({}),
+                json!({"sub":"other"}),
+                json!({"azp":"other"}),
+                json!({"tenant_id":"tenant-b"}),
+            ];
+            for (n, claims) in callers.into_iter().enumerate() {
+                let req = request(&f, REST, claims).header(KEY, "a");
+                let (_, _, body) = send_raw(&f, req, &rpc_call("echo_tool")["params"]).await;
+                assert_eq!(body["content"][0]["text"], (n + 1).to_string(), "{body}");
+            }
+        }
+
+        // Hold the response until the test has observed the complete POST.
+        async fn blocked(
+            f: &Fixture,
+            name: &str,
+        ) -> (
+            TcpListener,
+            TcpStream,
+            tokio::task::JoinHandle<(u16, Value)>,
+        ) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            post_tool(f, name, url);
+            let first = tokio::spawn(call(f, REST, "a", &rpc_call(name), ""));
+            let (socket, _) = timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
+            let mut reader = tokio::io::BufReader::new(socket);
+            let mut bytes = vec![];
+            timeout(LIMIT, reader.read_until(b'}', &mut bytes))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                bytes.starts_with(b"POST ") && bytes.ends_with(br#"{"note":"private-example"}"#)
+            );
+            (listener, reader.into_inner(), first)
+        }
+
+        async fn finish(mut socket: TcpStream, status: u16) {
+            let reply = format!(
+                "HTTP/1.1 {status} Test\r\nContent-Length: 1\r\nConnection: close\r\n\r\n1"
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn regression_retry_concurrent() {
+            for disconnect in [false, true] {
+                let f = shared_tool_fixture().await;
+                let (listener, socket, first) = blocked(&f, "echo_tool").await;
+                let first = if disconnect {
+                    first.abort();
+                    assert!(first.await.unwrap_err().is_cancelled());
+                    None
+                } else {
+                    Some(first)
+                };
+                let rpc = rpc_call("echo_tool");
+                let b = tokio::spawn(call(&f, REST, "a", &rpc, ""));
+                let c = tokio::spawn(call(&f, "/mcp", "a", &rpc, ""));
+                timeout(LIMIT, async {
+                    while f.state.idempotency.waiters() != 2 {
+                        tokio::task::yield_now().await;
+                    }
+                })
+                .await
+                .unwrap();
+                finish(socket, 200).await;
+                let result = b.await.unwrap().1;
+                assert_eq!(result["content"][0]["text"], "1", "{result}");
+                assert_eq!(c.await.unwrap().1["result"]["content"], result["content"]);
+                if let Some(first) = first {
+                    assert_eq!(first.await.unwrap().1["content"], result["content"]);
+                }
+                assert!(listener.accept().now_or_never().is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn regression_retry_changed_payload() {
+            for status in [200, 503] {
+                let f = shared_tool_fixture().await;
+                let (listener, socket, first) = blocked(&f, "echo_tool").await;
+                let conflict = || async {
+                    let mut rpc = rpc_call("legacy_echo");
+                    rpc["params"]["arguments"] = json!({"item":43});
+                    let message = "Idempotency key already used with different arguments";
+                    let (code, body) = call(&f, REST, "a", &rpc, "").await;
+                    assert_eq!(code, 409);
+                    assert_eq!(body["content"][0]["text"], message);
+                    let (_, body) = call(&f, "/mcp", "a", &rpc, "").await;
+                    let data = &body["error"]["data"];
+                    assert_eq!(data["httpStatus"], 409, "{body}");
+                    assert_eq!(data["result"]["content"][0]["text"], message);
+                };
+                conflict().await;
+                finish(socket, status).await;
+                assert_eq!(
+                    first.await.unwrap().0,
+                    if status == 200 { 200 } else { 500 }
+                );
+                conflict().await;
+                assert!(listener.accept().now_or_never().is_none());
+            }
+        }
+
+        #[tokio::test]
+        async fn regression_retry_uncertain_outcome() {
+            for response in [None, Some(503), Some(422)] {
+                let f = shared_tool_fixture().await;
+                Mock::given(path("/echo_tool"))
+                    .respond_with(ResponseTemplate::new(200))
+                    .expect(0)
+                    .mount(&f.server)
+                    .await;
+                let (listener, socket, first) = blocked(&f, "primary").await;
+                if let Some(status) = response {
+                    finish(socket, status).await;
+                } else {
+                    drop(socket);
+                }
+                assert_eq!(first.await.unwrap().0, 500);
+                let (status, body) = call(&f, REST, "a", &rpc_call("primary"), "").await;
+                assert_eq!(status, 409, "{body}");
+                assert!(body.to_string().contains("Outcome unknown"));
+                assert!(body.to_string().contains("reconcile"));
+                assert!(listener.accept().now_or_never().is_none());
+            }
+
+            let f = Fixture::new(|_| {}).await;
+            let cp = f.state.control_plane.clone().unwrap();
+            let tool = crate::mcp::tools::proxy_tool::ProxyTool::new(
+                "echo_tool",
+                "probe",
+                empty_schema(),
+                Action::Create,
+                cp,
+            );
+            replace_tool(&f, tool);
+            let invoke = || {
+                Mock::given(method("POST"))
+                    .and(path("/v1/mcp/tools/echo_tool/invoke"))
+                    .respond_with(ResponseTemplate::new(503))
+            };
+            let rpc = rpc_call("echo_tool");
+            {
+                let _once = invoke().expect(1).mount_as_scoped(&f.server).await;
+                assert_eq!(call(&f, REST, "a", &rpc, "").await.0, 500);
+                let (status, body) = call(&f, REST, "a", &rpc, "").await;
+                assert_eq!(status, 409, "{body}");
+                assert!(body.to_string().contains("Outcome unknown"));
+            }
+            let breaker = f.state.circuit_breakers.get("control-plane-api").unwrap();
+            assert_eq!(breaker.stats().failure_count, 1);
+            invoke().expect(3).mount(&f.server).await;
+            let req = request(&f, REST, json!({}));
+            assert_eq!(send_raw(&f, req, &rpc["params"]).await.0, 500);
+        }
+
+        #[tokio::test]
+        async fn regression_federated_post_redirect() {
+            let f = Fixture::new(|_| {}).await;
+            replace_tool(
+                &f,
+                crate::federation::upstream::federated("echo_tool", f.server.uri()),
+            );
+            Mock::given(path("/sse"))
+                .respond_with(ResponseTemplate::new(307).insert_header("Location", "/again"))
+                .expect(1)
+                .mount(&f.server)
+                .await;
+            Mock::given(path("/again"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(json!({"result":{}})))
+                .expect(0)
+                .mount(&f.server)
+                .await;
+            assert_eq!(call(&f, REST, "a", &rpc_call("echo_tool"), "").await.0, 500);
+        }
+    }
+
     async fn protected(approval: bool, posts: u64) -> Fixture {
         let step_up = json!({"required_acr":"2", "max_auth_age_secs":300});
         bound(approval, posts, step_up).await
@@ -5040,6 +5433,19 @@ mod human_approval {
         (session.to_owned(), stream)
     }
 
+    async fn next_prompt(stream: &mut axum::body::BodyDataStream) -> Value {
+        let prompt: Value = loop {
+            let next = tokio::time::timeout(Duration::from_secs(5), stream.next());
+            let frame = next.await.unwrap().unwrap().unwrap();
+            let text = std::str::from_utf8(&frame).unwrap();
+            if let Some((_, data)) = text.split_once("data:") {
+                break serde_json::from_str(data).unwrap();
+            }
+        };
+        assert_eq!(prompt["method"], "elicitation/create");
+        prompt
+    }
+
     async fn elicit(f: &Fixture, result: Option<Value>) -> Value {
         elicit_on(f, result, "/mcp", f.token(json!({})), Action::Read).await
     }
@@ -5071,15 +5477,7 @@ mod human_approval {
         };
         let call = post(session, &token, uri, body);
         let client = async {
-            let prompt: Value = loop {
-                let next = tokio::time::timeout(Duration::from_secs(5), stream.next());
-                let frame = next.await.unwrap().unwrap().unwrap();
-                let text = std::str::from_utf8(&frame).unwrap();
-                if let Some((_, data)) = text.split_once("data:") {
-                    break serde_json::from_str(data).unwrap();
-                }
-            };
-            assert_eq!(prompt["method"], "elicitation/create");
+            let prompt = next_prompt(&mut stream).await;
             let params = &prompt["params"];
             assert_eq!(
                 params["message"],
@@ -5672,14 +6070,23 @@ async fn post_raw(
     if let Some(token) = token {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
-    let response = crate::build_router(fixture.state.clone())
-        .oneshot(request.body(Body::from(body.to_string())).unwrap())
-        .await
-        .unwrap();
-    let (parts, body) = response.into_parts();
-    let bytes = to_bytes(body, 1_048_576).await.unwrap();
-    let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-    (parts.status.as_u16(), parts.headers, body)
+    send_raw(fixture, request, body).await
+}
+
+fn send_raw(
+    fixture: &Fixture,
+    request: axum::http::request::Builder,
+    body: &Value,
+) -> impl std::future::Future<Output = (u16, axum::http::HeaderMap, Value)> + 'static {
+    let call = crate::build_router(fixture.state.clone())
+        .oneshot(request.body(Body::from(body.to_string())).unwrap());
+    async move {
+        let response = call.await.unwrap();
+        let (parts, body) = response.into_parts();
+        let bytes = to_bytes(body, 1_048_576).await.unwrap();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (parts.status.as_u16(), parts.headers, body)
+    }
 }
 
 fn number(headers: &axum::http::HeaderMap, name: &str) -> i64 {

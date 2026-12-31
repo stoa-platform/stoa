@@ -758,6 +758,7 @@ fn poc_tool_context(claims: &LocalAgentClaims) -> ToolContext {
         skill_instructions: None,
         progress_token: None,
         consumer_id: claims.sub.clone(),
+        single_attempt: false,
         from_control_plane: false,
     }
 }

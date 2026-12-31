@@ -42,6 +42,8 @@ const MAX_PAYLOAD_BYTES: usize = 1_048_576;
 /// fire-and-forget publishing. Topic must start with an allowed prefix.
 pub struct KafkaPublishTool {
     producer: Arc<MeteringProducer>,
+    #[cfg(feature = "kafka")]
+    single_attempt: once_cell::sync::OnceCell<MeteringProducer>,
     tenant_id: Option<String>,
 }
 
@@ -49,6 +51,8 @@ impl KafkaPublishTool {
     pub fn new(producer: Arc<MeteringProducer>, tenant_id: Option<String>) -> Self {
         Self {
             producer,
+            #[cfg(feature = "kafka")]
+            single_attempt: Default::default(),
             tenant_id,
         }
     }
@@ -205,8 +209,16 @@ impl Tool for KafkaPublishTool {
             "Kafka bridge: publishing message"
         );
 
-        // Fire-and-forget publish via existing producer
-        self.producer.send_raw(topic, key, &payload);
+        let producer = self.producer.as_ref();
+        #[cfg(feature = "kafka")]
+        let producer = if ctx.single_attempt {
+            self.single_attempt
+                .get_or_try_init(|| producer.with_idempotence())
+                .map_err(ToolError::ExecutionFailed)?
+        } else {
+            producer
+        };
+        producer.send_raw(topic, key, &payload);
 
         Ok(ToolResult {
             content: vec![ToolContent::Text {
@@ -388,6 +400,7 @@ mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test-client".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         }
     }

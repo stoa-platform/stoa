@@ -151,6 +151,7 @@ fn identity_context(auth: AuthContext) -> ToolContext {
         skill_instructions: None,
         progress_token: None,
         consumer_id: auth.consumer_id,
+        single_attempt: false,
         from_control_plane: false,
     }
 }

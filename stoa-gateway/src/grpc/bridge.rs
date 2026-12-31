@@ -169,7 +169,7 @@ impl Tool for GrpcBridgeTool {
         self.tenant_id.as_deref()
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         // Streaming methods are not supported via MCP (unary only)
         if self.method.client_streaming || self.method.server_streaming {
             return Err(ToolError::InvalidArguments(format!(
@@ -199,13 +199,13 @@ impl Tool for GrpcBridgeTool {
         );
 
         // Send as gRPC-web JSON (application/json for gRPC-web compatibility)
-        let response = self
+        let request = self
             .http_client
             .post(&url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .json(&payload)
-            .send()
+            .json(&payload);
+        let response = crate::mcp::tools::send_tool_post(request, ctx.single_attempt)
             .await
             .map_err(|e| {
                 ToolError::ExecutionFailed(format!(
@@ -477,6 +477,7 @@ message ItemEvent {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         };
         let result = tool.execute(serde_json::json!({"ids": ["1"]}), &ctx).await;

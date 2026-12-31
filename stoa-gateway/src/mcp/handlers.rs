@@ -32,8 +32,10 @@ use crate::control_plane::{
 use crate::federation::context::allows_tool_call as federation_allows_tool_call;
 use crate::federation::FederationCache;
 use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent, GuardrailPolicyStore};
-use crate::mcp::tools::{record_tool_result, Tool, ToolContext, ToolDefinition, ToolRegistry};
-use crate::mcp::{elicitation, pending_requests::ServerRequestResult, refusals};
+use crate::mcp::tools::{
+    record_tool_result, Tool, ToolContext, ToolDefinition, ToolError, ToolRegistry,
+};
+use crate::mcp::{elicitation, idempotency, pending_requests::ServerRequestResult, refusals};
 use crate::metering::{
     cost::compute_cost, ErrorSnapshot, EventStatus, GatewaySnapshot, MeteringProducerTrait,
     ToolCallEvent,
@@ -66,7 +68,7 @@ pub struct ToolsCallRequest {
     pub arguments: Value,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ToolsCallResponse {
     pub content: Vec<ToolContent>,
     #[serde(rename = "isError", skip_serializing_if = "Option::is_none")]
@@ -175,6 +177,7 @@ impl AuthContext {
             sub_account_id: self.sub_account_id.clone(),
             master_account_id: self.master_account_id.clone(),
             consumer_id: self.consumer_id.clone(),
+            single_attempt: false,
             from_control_plane: headers
                 .get("x-stoa-source")
                 .and_then(|value| value.to_str().ok())
@@ -1172,17 +1175,30 @@ pub(super) async fn mcp_tools_call_with_auth(
     auth: Option<AuthContext>,
 ) -> Response {
     let request_id = request_id(&headers);
-    let mut response = mcp_tools_call_inner(state, headers, request, auth, request_id.clone())
-        .await
-        .unwrap_or_else(|err| {
-            error!(error = %err, "Failed to persist MCP decision");
-            let mut response = auth_failure((
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Decision journal unavailable",
-            ));
-            response.extensions_mut().insert(JournalUnavailable);
-            response
-        });
+    let keyed = headers.contains_key(idempotency::HEADER);
+    let call = mcp_tools_call_inner(state, headers, request, auth, request_id.clone());
+    // Dropping the HTTP future detaches the keyed call so it can save the outcome.
+    let mut response = if keyed {
+        tokio::spawn(call.in_current_span().with_current_subscriber())
+            .await
+            .unwrap_or_else(|_| {
+                Ok(auth_failure((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Tool call interrupted",
+                )))
+            })
+    } else {
+        call.await
+    }
+    .unwrap_or_else(|err| {
+        error!(error = %err, "Failed to persist MCP decision");
+        let mut response = auth_failure((
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Decision journal unavailable",
+        ));
+        response.extensions_mut().insert(JournalUnavailable);
+        response
+    });
     if let Ok(value) = HeaderValue::from_str(&request_id) {
         response.headers_mut().insert("x-request-id", value);
     }
@@ -1825,6 +1841,49 @@ async fn mcp_tools_call_inner(
             .await;
     }
 
+    let mut reservation = if headers.contains_key(idempotency::HEADER) {
+        if tool.check_caller(&ctx).is_err() {
+            return decision
+                .deny(
+                    "idempotency_caller_forbidden",
+                    StatusCode::FORBIDDEN,
+                    "Tool call not authorized",
+                )
+                .await;
+        }
+        match state
+            .idempotency
+            .acquire(&headers, &ctx, tool.name(), &arguments)
+            .await
+        {
+            Err((reason, status, message)) => return decision.deny(reason, status, message).await,
+            Ok(idempotency::Lookup::New(guard)) => Some(guard),
+            Ok(idempotency::Lookup::Replay(status, body)) => {
+                if tool.check_caller(&ctx).is_err() {
+                    return decision
+                        .deny(
+                            "idempotency_replay_forbidden",
+                            StatusCode::FORBIDDEN,
+                            "Tool call not authorized",
+                        )
+                        .await;
+                }
+                let meta = decision.record(None).await?;
+                metrics::record_tool_call(
+                    &request.name,
+                    &auth.tenant_id,
+                    "idempotency_replay",
+                    start.elapsed().as_secs_f64(),
+                    &auth.consumer_id,
+                );
+                let body = body.as_ref();
+                return Ok((status, DecisionResponse { meta, body }).into_response());
+            }
+        }
+    } else {
+        None
+    };
+
     let mut approval = None;
     if tool.requires_human_approval() {
         decision.approval_gated = true;
@@ -1852,7 +1911,8 @@ async fn mcp_tools_call_inner(
     // The tenant shares this cache, but the `stoa_tools` catalog depends on the caller.
     // A caller that the tool refuses must reach its check instead of a cached result.
     let read_only_hint = tool.definition().annotations.and_then(|a| a.read_only_hint);
-    let cacheable = SemanticCache::is_cacheable(read_only_hint)
+    let cacheable = reservation.is_none()
+        && SemanticCache::is_cacheable(read_only_hint)
         && !required_action.is_write()
         && tool.name() != "stoa_tools"
         && tool.check_caller(&ctx).is_ok();
@@ -1960,6 +2020,10 @@ async fn mcp_tools_call_inner(
 
     // Execute tool (measure backend time separately)
     let t_backend_start = Instant::now();
+    if let Some(guard) = &mut reservation {
+        ctx.single_attempt = true;
+        guard.dispatch();
+    }
     let primary_result = tool
         .execute_with_approval(arguments.clone(), &ctx, approval)
         .await;
@@ -1970,22 +2034,26 @@ async fn mcp_tools_call_inner(
 
     // CAB-708: Fallback chain — try alternate providers if primary failed.
     // Each target is authorized like the primary call before it runs.
-    let result = crate::resilience::execute_or_direct(
-        &state.fallback_chain,
-        &state.circuit_breakers,
-        &state.tool_registry,
-        &request.name,
-        arguments,
-        &FallbackCaller {
-            ctx: &ctx,
-            authorizer: &FallbackRequestAuthorizer {
-                state: &state,
-                auth: &auth,
+    let result = if reservation.is_some() {
+        primary_result
+    } else {
+        crate::resilience::execute_or_direct(
+            &state.fallback_chain,
+            &state.circuit_breakers,
+            &state.tool_registry,
+            &request.name,
+            arguments,
+            &FallbackCaller {
+                ctx: &ctx,
+                authorizer: &FallbackRequestAuthorizer {
+                    state: &state,
+                    auth: &auth,
+                },
             },
-        },
-        primary_result,
-    )
-    .await;
+            primary_result,
+        )
+        .await
+    };
 
     match result {
         Ok(result) => {
@@ -2097,14 +2165,14 @@ async fn mcp_tools_call_inner(
                 );
             }
 
-            let mut resp = DecisionResponse {
-                meta,
-                body: ToolsCallResponse {
-                    content,
-                    is_error: result.is_error,
-                },
+            let body = ToolsCallResponse {
+                content,
+                is_error: result.is_error,
+            };
+            if let Some(guard) = reservation {
+                guard.complete(StatusCode::OK, &body);
             }
-            .into_response();
+            let mut resp = DecisionResponse { meta, body }.into_response();
             // CAB-1752: Add guardrail audit header when PII was detected/flagged
             if let Some(action) = guardrail_action {
                 if let Ok(val) = axum::http::HeaderValue::from_str(action) {
@@ -2163,19 +2231,25 @@ async fn mcp_tools_call_inner(
                 },
             );
 
-            let response = (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                DecisionResponse {
-                    meta,
-                    body: ToolsCallResponse {
-                        content: vec![ToolContent::Text {
-                            text: e.to_string(),
-                        }],
-                        is_error: Some(true),
-                    },
-                },
-            )
-                .into_response();
+            let status = StatusCode::INTERNAL_SERVER_ERROR;
+            let body = ToolsCallResponse {
+                content: vec![ToolContent::Text {
+                    text: e.to_string(),
+                }],
+                is_error: Some(true),
+            };
+            // ExecutionFailed can follow an ambiguous send, so even dynamic tool
+            // 4xx responses conservatively leave the outcome uncertain.
+            let definite = matches!(
+                e,
+                ToolError::InvalidArguments(_)
+                    | ToolError::PermissionDenied(_)
+                    | ToolError::NotFound(_)
+            );
+            if let Some(guard) = reservation.filter(|_| definite) {
+                guard.complete(status, &body);
+            }
+            let response = (status, DecisionResponse { meta, body }).into_response();
             Ok(with_rate_limit_headers(response, &rate_result))
         }
     }

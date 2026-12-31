@@ -276,7 +276,7 @@ impl Tool for SoapBridgeTool {
         self.tenant_id.as_deref()
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         let params = args
             .get("parameters")
             .cloned()
@@ -288,13 +288,13 @@ impl Tool for SoapBridgeTool {
         metrics::track_soap_bridge_request(&self.operation.name);
 
         // Send SOAP request
-        let response = self
+        let request = self
             .http_client
             .post(&self.endpoint_url)
             .header("Content-Type", "text/xml; charset=utf-8")
             .header("SOAPAction", &self.operation.soap_action)
-            .body(envelope)
-            .send()
+            .body(envelope);
+        let response = crate::mcp::tools::send_tool_post(request, ctx.single_attempt)
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("SOAP request failed: {e}")))?;
 

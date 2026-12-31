@@ -59,6 +59,7 @@ pub struct AppState {
     /// Timestamp when the gateway process started (for uptime tracking)
     pub start_time: Instant,
     pub tool_registry: Arc<ToolRegistry>,
+    pub(crate) idempotency: Arc<crate::mcp::idempotency::Store>,
     pub session_manager: Arc<SessionManager>,
     /// Tracks pending server-initiated requests (sampling, roots/list) across WS sessions.
     pub pending_requests: Arc<PendingRequestTracker>,
@@ -839,6 +840,7 @@ impl AppState {
         Ok(Self {
             audit_forwarder,
             decision_journal,
+            idempotency: Arc::default(),
             config,
             start_time,
             tool_registry,

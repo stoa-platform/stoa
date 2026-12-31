@@ -20,7 +20,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, info, warn};
 
-use crate::mcp::tools::ToolContext;
+use crate::mcp::tools::{send_tool_post, ToolContext};
 use crate::proxy::hardening::with_cp_resilience_generic;
 use crate::resilience::CircuitBreakerRegistry;
 
@@ -407,7 +407,7 @@ impl ToolProxyClient {
     pub async fn discover_tools(&self) -> Result<Vec<RemoteToolDef>, String> {
         if let Some(ref cb_registry) = self.cb_registry {
             let this = self.clone();
-            with_cp_resilience_generic(cb_registry, "cp-discover-tools", || {
+            with_cp_resilience_generic(cb_registry, "cp-discover-tools", false, || {
                 let t = this.clone();
                 async move { t.discover_tools_inner().await }
             })
@@ -617,17 +617,12 @@ impl ToolProxyClient {
         ctx: &ToolContext,
     ) -> Result<Value, String> {
         if let Some(ref cb_registry) = self.cb_registry {
-            let this = self.clone();
-            let tool_name = tool.to_string();
-            let args_owned = args.clone();
-            let ctx_owned = ctx.clone();
-            with_cp_resilience_generic(cb_registry, &format!("cp-call-tool:{}", tool), || {
-                let t = this.clone();
-                let tn = tool_name.clone();
-                let a = args_owned.clone();
-                let c = ctx_owned.clone();
-                async move { t.call_tool_inner(&tn, a, &c).await }
-            })
+            with_cp_resilience_generic(
+                cb_registry,
+                &format!("cp-call-tool:{tool}"),
+                ctx.single_attempt,
+                || self.call_tool_inner(tool, args.clone(), ctx),
+            )
             .await
         } else {
             self.call_tool_inner(tool, args, ctx).await
@@ -643,7 +638,7 @@ impl ToolProxyClient {
         if ctx.raw_token.is_some() || self.oidc.is_some() {
             return self.call_authenticated(tool, &args, ctx).await;
         }
-        self.call_unauthenticated(tool, &args, &ctx.tenant_id).await
+        self.call_unauthenticated(tool, &args, ctx).await
     }
 
     async fn call_authenticated(
@@ -698,7 +693,9 @@ impl ToolProxyClient {
             req = req.header("X-User-Roles", ctx.roles.join(","));
         }
 
-        let resp = req.json(&payload).send().await.map_err(|e| e.to_string())?;
+        let resp = send_tool_post(req.json(&payload), ctx.single_attempt)
+            .await
+            .map_err(|e| e.to_string())?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -713,7 +710,7 @@ impl ToolProxyClient {
         &self,
         tool: &str,
         args: &Value,
-        tenant_id: &str,
+        ctx: &ToolContext,
     ) -> Result<Value, String> {
         let url = format!("{}/v1/mcp/tools/{}/invoke", self.base_url, tool);
         debug!(tool, url = %url, "Proxying tool call (unauthenticated)");
@@ -721,20 +718,18 @@ impl ToolProxyClient {
         let payload = serde_json::json!({ "name": tool, "arguments": args });
 
         let (operation, started) = ("call_tool", Instant::now());
-        let resp = self
+        let req = self
             .client
             .post(&url)
             .timeout(Duration::from_secs(30))
             .header("Content-Type", "application/json")
-            .header("X-Tenant-ID", tenant_id)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| {
-                let duration_ms = started.elapsed().as_millis() as u64;
-                error!(operation, tool, duration_ms, "Control plane request failed");
-                e.to_string()
-            })?;
+            .header("X-Tenant-ID", &ctx.tenant_id)
+            .json(&payload);
+        let resp = send_tool_post(req, ctx.single_attempt).await.map_err(|e| {
+            let duration_ms = started.elapsed().as_millis() as u64;
+            error!(operation, tool, duration_ms, "Control plane request failed");
+            e.to_string()
+        })?;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -787,6 +782,7 @@ pub(crate) mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test-consumer".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         }
     }

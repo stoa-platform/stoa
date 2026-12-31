@@ -192,9 +192,7 @@ impl NativeTool {
             req = req.header("Authorization", auth);
         }
 
-        let resp = req
-            .timeout(Duration::from_secs(30))
-            .send()
+        let resp = super::send_tool_post(req.timeout(Duration::from_secs(30)), ctx.single_attempt)
             .await
             .map_err(|e| ToolError::ExecutionFailed(format!("HTTP request failed: {}", e)))?;
 
@@ -1092,6 +1090,7 @@ mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test-consumer".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         }
     }

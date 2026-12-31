@@ -25,6 +25,23 @@ pub struct MeteringProducerConfig {
     pub errors_topic: String,
 }
 
+#[cfg(feature = "kafka")]
+impl MeteringProducerConfig {
+    fn client_config(&self, enable_idempotence: bool) -> rdkafka::ClientConfig {
+        let mut config = rdkafka::ClientConfig::new();
+        config
+            .set("bootstrap.servers", &self.brokers)
+            .set("message.timeout.ms", "5000")
+            .set("queue.buffering.max.ms", "100")
+            .set("batch.num.messages", "1000")
+            .set("compression.type", "lz4");
+        if enable_idempotence {
+            config.set("enable.idempotence", "true");
+        }
+        config
+    }
+}
+
 impl From<&KafkaConfig> for MeteringProducerConfig {
     fn from(config: &KafkaConfig) -> Self {
         Self {
@@ -73,16 +90,9 @@ impl MeteringProducer {
     pub fn new(config: MeteringProducerConfig) -> Result<Self, String> {
         #[cfg(feature = "kafka")]
         {
-            use rdkafka::config::ClientConfig;
-            use rdkafka::producer::FutureProducer;
-
-            let producer: Result<FutureProducer, _> = ClientConfig::new()
-                .set("bootstrap.servers", &config.brokers)
-                .set("message.timeout.ms", "5000")
-                .set("queue.buffering.max.ms", "100") // Batch for 100ms
-                .set("batch.num.messages", "1000")
-                .set("compression.type", "lz4")
-                .create();
+            let producer = config
+                .client_config(false)
+                .create::<rdkafka::producer::FutureProducer>();
 
             match producer {
                 Ok(p) => {
@@ -124,6 +134,21 @@ impl MeteringProducer {
                 errors_count: AtomicU64::new(0),
             })
         }
+    }
+
+    /// Enable idempotent retries for keyed publishes while preserving no-op mode.
+    #[cfg(feature = "kafka")]
+    pub(crate) fn with_idempotence(&self) -> Result<Self, String> {
+        let mut idempotent = Self::noop(self.config.clone());
+        if self.producer.is_some() {
+            idempotent.producer = Some(
+                self.config
+                    .client_config(true)
+                    .create()
+                    .map_err(|e| e.to_string())?,
+            );
+        }
+        Ok(idempotent)
     }
 
     /// Create a no-op producer for testing
@@ -306,6 +331,21 @@ mod tests {
             metering_topic: "test.metering".to_string(),
             errors_topic: "test.errors".to_string(),
         }
+    }
+
+    #[cfg(feature = "kafka")]
+    #[test]
+    fn regression_kafka_idempotence_only_for_keyed_publishes() {
+        let idempotence = |keyed| {
+            make_config()
+                .client_config(keyed)
+                .create_native_config()
+                .unwrap()
+                .get("enable.idempotence")
+                .unwrap()
+        };
+        assert_eq!(idempotence(true), "true");
+        assert_eq!(idempotence(false), "false");
     }
 
     fn make_event() -> ToolCallEvent {

@@ -721,10 +721,12 @@ settings:
             try:
                 tree = project.repository_tree(path=api_path, ref=default_branch, recursive=True)
             except gitlab.exceptions.GitlabGetError as e:
-                # GitLab answers 404 for a missing folder since 17.7, and an empty list before.
-                if e.response_code == 404:
-                    raise FileNotFoundError(f"API '{api_name}' not found for tenant '{tenant_id}'") from e
-                raise
+                if e.response_code != 404:
+                    raise
+                # GitLab also returns 404 for inaccessible projects and missing refs.
+                # Recheck both before treating the folder as already deleted.
+                self._require_gl().projects.get(project.id).branches.get(default_branch)
+                raise FileNotFoundError(f"API '{api_name}' not found for tenant '{tenant_id}'") from e
             actions = [
                 {"action": "delete", "file_path": item["path"]}
                 for item in tree

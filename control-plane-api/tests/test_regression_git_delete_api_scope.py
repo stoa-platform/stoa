@@ -96,6 +96,8 @@ class FakeGitlabProject:
     """In-memory project with the python-gitlab calls that GitLabService makes."""
 
     def __init__(self, files: dict[str, str]) -> None:
+        self.id = 42
+        self.branches = MagicMock()
         self.paths = set(files)
         self.calls: list[str] = []
         self.commits = SimpleNamespace(create=self._commit)
@@ -127,6 +129,8 @@ def _github(files: dict[str, str]) -> tuple[GitHubService, FakeGithubRepo]:
 def _gitlab(files: dict[str, str]) -> tuple[GitLabService, FakeGitlabProject]:
     project = FakeGitlabProject(files)
     service = GitLabService()
+    service._gl = MagicMock()
+    service._gl.projects.get.return_value = project
     service._project = project  # type: ignore[assignment]
     return service, project
 
@@ -151,11 +155,7 @@ def published(monkeypatch: pytest.MonkeyPatch) -> Any:
         service = KafkaService()
         service._producer = MagicMock()
         await getattr(service, emitter)(*args)
-        event = json.loads(json.dumps(service._producer.send.call_args.kwargs["value"]))
-        # KafkaService names the event type "type" and the worker reads
-        # "event_type", so the worker skips these events today. The key is added
-        # here to test the deletion itself, which must be safe before that changes.
-        return {**event, "event_type": event["type"]}
+        return json.loads(json.dumps(service._producer.send.call_args.kwargs["value"]))
 
     return _publish
 
@@ -168,6 +168,26 @@ async def test_regression_git_delete_removes_only_the_deleted_api(published: Any
 
     assert repo.files == OTHERS
     assert repo.commits == ["Delete API weather-api"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event_type", ["api-created", "api-updated", "api-deleted"])
+@pytest.mark.parametrize(
+    "tenant_id",
+    [None, 42, "", " ", ".", "..", "a..b", "acme/globex", "../globex", "a\\b", "acme%2F", "platform", "a" * 129],
+)
+async def test_regression_git_sync_rejects_invalid_tenant_before_git(event_type: str, tenant_id: Any) -> None:
+    git, repo = _github(WEATHER | OTHERS)
+    operation = event_type.removeprefix("api-")
+    errors = _count("error", operation)
+    retries = GIT_SYNC_RETRIES_TOTAL._value.get()
+    event = {"type": event_type, "tenant_id": tenant_id, "payload": {"name": "weather-api"}}
+
+    await _worker(git)._handle_event(event)
+
+    assert repo.calls == []
+    assert _count("error", operation) == errors + 1
+    assert GIT_SYNC_RETRIES_TOTAL._value.get() == retries
 
 
 @pytest.mark.asyncio
@@ -199,7 +219,10 @@ async def test_regression_git_delete_of_an_api_never_in_git_is_a_no_op(published
 
     await _worker(git)._handle_event(await published("emit_api_deleted", "acme", "lifecycle-only", "user-1"))
 
-    assert len(repo.calls) == 1, "one lookup, no commit and no retry"
+    assert len(repo.calls) == 1, "one folder lookup, no commit and no retry"
+    if provider is _gitlab:
+        git._gl.projects.get.assert_called_once_with(repo.id)
+        repo.branches.get.assert_called_once_with(settings.git.default_branch)
     assert (_count("success"), _count("error")) == (success + 1, error)
     assert GIT_SYNC_RETRIES_TOTAL._value.get() == retries
 
@@ -232,6 +255,22 @@ async def test_regression_git_delete_services_refuse_an_unsafe_api_name(provider
         await git.create_api("acme", {"name": name})
 
     assert repo.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lookup", ["project", "branch"])
+@pytest.mark.parametrize("status", [404, 403, 503])
+async def test_regression_git_delete_gitlab_propagates_access_errors(lookup: str, status: int) -> None:
+    git, project = _gitlab(OTHERS)
+    error = gitlab.exceptions.GitlabGetError(f"{lookup} unavailable", status)
+    check = git._gl.projects.get if lookup == "project" else project.branches.get
+    check.side_effect = error
+
+    with pytest.raises(gitlab.exceptions.GitlabGetError) as caught:
+        await git.delete_api("acme", "weather-api")
+
+    assert caught.value is error
+    assert project.calls == ["repository_tree tenants/acme/apis/weather-api"]
 
 
 @pytest.mark.asyncio

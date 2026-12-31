@@ -23,6 +23,7 @@ from prometheus_client import Counter, Histogram
 from ..config import settings
 from ..services.git_provider import get_git_provider
 from ..services.kafka_service import Topics
+from ..tenant_id import is_valid_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -260,19 +261,22 @@ class GitSyncWorker:
             logger.debug("GitHubService not available, skipping event %s", event.get("id"))
             return
 
-        event_type = event.get("event_type", "")
-        tenant_id = event.get("tenant_id", "")
-        payload = event.get("payload", {})
-        # The Git folder is named after the catalog api_id. Created and updated
-        # events send it as "id" and "name", deleted events as "api_id" only.
-        api_name = payload.get("api_id") or payload.get("id") or payload.get("name") or ""
-
+        event_type = event.get("type", event.get("event_type", ""))
         if event_type not in ("api-created", "api-updated", "api-deleted"):
             logger.debug("Ignoring unknown event type: %s", event_type)
             return
 
-        # Map event_type to operation label
-        operation = event_type.removeprefix("api-")  # create, update, delete
+        operation = event_type.removeprefix("api-")
+        tenant_id = event.get("tenant_id")
+        if not isinstance(tenant_id, str) or not is_valid_tenant_id(tenant_id) or ".." in tenant_id:
+            GIT_SYNC_TOTAL.labels(status="error", operation=operation).inc()
+            logger.warning("Git sync %s rejected invalid tenant_id", event_type)
+            return
+
+        payload = event.get("payload", {})
+        # The Git folder is named after the catalog api_id. Created and updated
+        # events send it as "id" and "name", deleted events as "api_id" only.
+        api_name = payload.get("api_id") or payload.get("id") or payload.get("name") or ""
 
         # Retry loop with exponential backoff
         last_error: Exception | None = None

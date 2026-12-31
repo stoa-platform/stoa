@@ -12,6 +12,7 @@ use tower::ServiceExt;
 use wiremock::matchers::{body_string_contains, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+use super::handlers::request_tool_context;
 use crate::auth::jwt::tests::{mcp_test_jwks, mcp_test_mint, policy, test_signing_pem};
 use crate::config::{Config, Environment};
 use crate::control_plane::tool_permissions::tests::{permissions_response, VALID_JWKS};
@@ -104,7 +105,7 @@ impl Fixture {
         &self,
         uri: &str,
         token: Option<&str>,
-        body: Value,
+        body: impl ToString,
         tenants: &[&str],
     ) -> (StatusCode, Value) {
         let mut builder = Request::builder()
@@ -4003,6 +4004,7 @@ async fn regression_alias_explicit_deny_wins_and_canonical_allow_still_works() {
 async fn shared_tool_fixture() -> Fixture {
     let fixture = Fixture::new(|config| {
         config.a2a_enabled = true;
+        config.decisions_dir = Some(config.audit_spool_dir.with_file_name("decisions"));
         config.audit_emit_hmac_secret = Some("unit-test-key".into());
         config.cb_failure_threshold = 1;
         config.fallback_enabled = true;
@@ -4591,7 +4593,7 @@ async fn regression_a2a_alias_requires_both_allowlist_names() {
                 ..Default::default()
             },
         );
-        let result = super::handlers::request_tool_context(&state, &headers, "legacy_echo").await;
+        let result = request_tool_context(&state, &headers, "legacy_echo", &Value::Null).await;
         assert_eq!(
             result
                 .as_ref()
@@ -4602,7 +4604,7 @@ async fn regression_a2a_alias_requires_both_allowlist_names() {
         );
     }
     assert!(matches!(
-        super::handlers::request_tool_context(&state, &headers, "unknown_alias").await,
+        request_tool_context(&state, &headers, "unknown_alias", &Value::Null).await,
         Err((StatusCode::NOT_FOUND, "Tool not found"))
     ));
 }
@@ -4758,7 +4760,7 @@ async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_alia
     state.tool_permissions = Some(Arc::new(permissions));
 
     let headers = HeaderMap::new();
-    let (_, tool) = super::handlers::request_tool_context(&state, &headers, "local_alias")
+    let (_, tool) = request_tool_context(&state, &headers, "local_alias", &Value::Null)
         .await
         .unwrap();
     assert_eq!(tool.name(), "local_tool");
@@ -4769,7 +4771,7 @@ async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_alia
         "dangling_alias",
         "undeclared_alias",
     ] {
-        let decision = super::handlers::request_tool_context(&state, &headers, name).await;
+        let decision = request_tool_context(&state, &headers, name, &Value::Null).await;
         assert!(
             matches!(decision, Err((StatusCode::NOT_FOUND, "Tool not found"))),
             "expected the registered tenant to hide {name}"
@@ -4793,22 +4795,159 @@ mod human_approval {
     }
 
     async fn protected(approval: bool, posts: u64) -> Fixture {
+        let step_up = json!({"required_acr":"2", "max_auth_age_secs":300});
+        bound(approval, posts, step_up).await
+    }
+
+    async fn bound(approval: bool, posts: u64, protection: Value) -> Fixture {
         use crate::uac::binders::{mcp::McpBinder, ProtocolBinder};
         let f = shared_tool_fixture().await;
         let registry = f.state.tool_registry.clone();
         registry.unregister("echo_tool");
         let mut spec = crate::uac::UacContractSpec::new("probe", "tenant-a");
-        spec.endpoints.push(serde_json::from_value(json!({
+        let mut endpoint = json!({
             "path":"/probe", "methods":["POST"], "backend_url":format!("{}/probe", f.server.uri()),
             "llm":{"summary":"Probe", "intent":"Test assurance", "tool_name":"echo_tool",
                 "side_effects":"write", "safe_for_agents":false, "examples":[{"input":{}}],
-                "requires_human_approval":approval, "required_acr":"2", "max_auth_age_secs":300}
-        })).unwrap());
+                "requires_human_approval":approval}
+        });
+        endpoint["llm"]
+            .as_object_mut()
+            .unwrap()
+            .extend(protection.as_object().unwrap().clone());
+        spec.endpoints
+            .push(serde_json::from_value(endpoint).unwrap());
         McpBinder::new(registry).bind(&spec).await.unwrap();
         let route = Mock::given(method("POST")).and(path("/probe"));
         let route = route.respond_with(ResponseTemplate::new(200));
         route.expect(posts).mount(&f.server).await;
         f
+    }
+
+    const QUOTE: &str = r#"{"items":[{"a":1.0,"z":"é"}],"recipient":"Alice"}"#;
+    // printf %s "$QUOTE" | shasum -a 256
+    const HASH: &str = "1fe2acd91a92281e0750262daea40c79edc8ec751fbc76c80ca8200f4231b9ef";
+
+    fn entry(name: &str, hash: &str) -> Value {
+        json!({"type":"mcp_tool_call","tool":name,"args_sha256":hash})
+    }
+
+    async fn rar(required: bool, posts: u64) -> Fixture {
+        let binding = json!({"require_authorization_details":required});
+        bound(false, posts, binding).await
+    }
+
+    async fn rar_calls(f: &Fixture, claims: Value, args: &str, allow: bool) {
+        use crate::auth::jwt::tests::mcp_test_mint_preserving_nulls;
+        let issuer = format!("{}/realms/stoa", f.server.uri());
+        let token = mcp_test_mint_preserving_nulls(&issuer, claims);
+        // Keep the original key order on the wire.
+        let rest = format!(r#"{{"name":"legacy_echo","arguments":{args}}}"#);
+        let rpc = format!(r#"{{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{rest}}}"#);
+        for (uri, request) in [("/mcp/tools/call", rest), ("/mcp", rpc)] {
+            let (status, body) = f.post_with_tenants(uri, Some(&token), request, &[]).await;
+            if allow {
+                assert_eq!(status, 200, "{body}");
+                assert!(body.get("result").unwrap_or(&body)["content"].is_array());
+            } else if uri == "/mcp" {
+                assert_eq!(status, 200);
+                assert_denied(&body, "authorization details");
+                assert_eq!(body["error"]["data"]["httpStatus"], 403);
+            } else {
+                assert_eq!(status, 403, "{body}");
+                assert_eq!(body["content"][0]["text"], "Tool call not authorized");
+            }
+        }
+        f.server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn regression_rar_exact_and_reordered() {
+        let claims =
+            json!({"authorization_details":[entry("primary", HASH), entry("echo_tool", HASH)]});
+        for args in [
+            QUOTE,
+            r#"{"recipient":"Alice","items":[{"z":"é","a":1.0}]}"#,
+        ] {
+            rar_calls(&rar(true, 2).await, claims.clone(), args, true).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_rar_recipient_changed() {
+        let mut f = rar(true, 0).await;
+        let claims = json!({"authorization_details":[entry("echo_tool", HASH)]});
+        rar_calls(&f, claims, &QUOTE.replace("Alice", "Bob"), false).await;
+        let records = journal_records(f.state.config.decisions_dir.as_deref().unwrap());
+        assert_eq!(records.len(), 2);
+        for record in records {
+            assert_eq!(record["reason"], "authorization_details_mismatch");
+        }
+
+        f.state.config.guardrails_pii_enabled = true;
+        f.state.config.guardrails_pii_redact = true;
+        let original = r#"{"recipient":"sample@example.test"}"#;
+        let hash = "89f4d94d5209a632133cdb9a29860236a204ec3fa16edc8a91726ccb6a1f916a";
+        let claims = json!({"authorization_details":[entry("echo_tool", hash)]});
+        rar_calls(&f, claims, original, false).await;
+    }
+
+    #[tokio::test]
+    async fn regression_rar_other_tool() {
+        for required in [true, false] {
+            let f = rar(required, 0).await;
+            for name in ["primary", "legacy_echo"] {
+                let claims = json!({"authorization_details":[entry(name, HASH)]});
+                rar_calls(&f, claims, QUOTE, false).await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_rar_missing_malformed_or_split() {
+        let f = rar(true, 0).await;
+        rar_calls(&f, json!({}), QUOTE, false).await;
+        let good = entry("echo_tool", HASH);
+        for details in [
+            json!(null),
+            good.clone(),
+            json!([]),
+            json!([good, null]),
+            json!([{"type":1}]),
+            json!([{"type":"mcp_tool_call","tool":"echo_tool","args_sha256":1}]),
+            json!([{"type":"other"}]),
+            json!([entry("echo_tool", &HASH.to_uppercase())]),
+            json!([entry("echo_tool", "wrong"), entry("primary", HASH)]),
+        ] {
+            rar_calls(&f, json!({"authorization_details":details}), QUOTE, false).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_rar_reuse_quote() {
+        let claims = json!({"authorization_details":[entry("echo_tool", HASH)]});
+        rar_calls(&rar(true, 2).await, claims, QUOTE, true).await;
+    }
+
+    #[tokio::test]
+    async fn rar_optional_and_alternate_paths() {
+        let other = json!({"authorization_details":[{"type":"other"}]});
+        rar_calls(&rar(false, 2).await, other, QUOTE, true).await;
+        let malformed = json!({"authorization_details":[{}]});
+        rar_calls(&rar(false, 0).await, malformed, QUOTE, false).await;
+        let explicit_null = json!({"authorization_details":null});
+        rar_calls(&rar(false, 0).await, explicit_null, QUOTE, false).await;
+        let approval = bound(true, 0, json!({"require_authorization_details":true})).await;
+        rar_calls(&approval, json!({}), QUOTE, false).await;
+        let f = rar(true, 0).await;
+        let empty = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+        let token = f.token(json!({"authorization_details":[entry("primary", empty)]}));
+        assert_eq!(tool_call(&f, &token, "primary").await, 500);
+        let (status, _) = a2a_probe_request(&f, Some(&token), "legacy_echo", false).await;
+        assert_eq!(status, 403);
+        assert_denied(&f.rpc(&token, true, json!({})).await, "batch");
+        assert_denied(&ws_message(&f, &token, rpc_call("echo_tool")).await, "ws");
+        f.server.verify().await;
     }
 
     async fn challenge(f: &Fixture, claims: Value) {

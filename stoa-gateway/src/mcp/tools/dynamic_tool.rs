@@ -58,6 +58,7 @@ pub struct DynamicTool {
     requires_human_approval: bool,
     required_acr: Option<String>,
     max_auth_age_secs: Option<u64>,
+    require_authorization_details: bool,
     /// Tenant ID for isolation (from CRD namespace)
     tenant_id: String,
     /// Skip tenant isolation check (for catalog API tools accessible to all)
@@ -99,6 +100,7 @@ impl DynamicTool {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             tenant_id: tenant_id.into(),
             public: false,
             path_pattern: None,
@@ -135,6 +137,11 @@ impl DynamicTool {
     pub fn with_step_up(mut self, acr: Option<String>, max_age: Option<u64>) -> Self {
         self.required_acr = acr;
         self.max_auth_age_secs = max_age;
+        self
+    }
+
+    pub fn with_authorization_details(mut self, required: bool) -> Self {
+        self.require_authorization_details = required;
         self
     }
 
@@ -359,6 +366,10 @@ impl Tool for DynamicTool {
 
     fn step_up(&self) -> (Option<&str>, Option<u64>) {
         (self.required_acr.as_deref(), self.max_auth_age_secs)
+    }
+
+    fn requires_authorization_details(&self) -> bool {
+        self.require_authorization_details
     }
 
     fn requires_human_approval(&self) -> bool {

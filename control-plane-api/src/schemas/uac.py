@@ -79,6 +79,7 @@ class UacEndpointLlmSpec(BaseModel):
     )
     required_acr: str | None = Field(None, pattern=r"^[!#-\x5B\x5D-~]+$", exclude_if=lambda v: v is None)
     max_auth_age_secs: int | None = Field(None, strict=True, ge=0, le=2**64 - 1, exclude_if=lambda v: v is None)
+    require_authorization_details: bool = Field(False, strict=True, exclude_if=lambda v: not v)
     examples: list[UacEndpointLlmExample] = Field(
         ..., min_length=1, description="Example inputs for MCP clients and smoke validation"
     )

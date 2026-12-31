@@ -87,6 +87,7 @@ pub enum ToolContent {
 pub(super) struct AuthContext {
     acr: Option<String>,
     auth_time: Option<i64>,
+    authorization_details: Option<Value>,
     pub(super) user_id: Option<String>,
     pub(super) user_email: Option<String>,
     pub(super) tenant_id: String,
@@ -105,6 +106,33 @@ pub(crate) type AuthError = (StatusCode, &'static str);
 pub(super) struct StepUpRequired(pub HeaderValue);
 
 impl AuthContext {
+    /// Match one RFC 9396 entry against the canonical tool and the forwarded arguments.
+    /// Omitted arguments are null for REST and A2A, {} for MCP JSON-RPC.
+    fn allows_tool_call(&self, tool: &dyn Tool, arguments: &Value) -> bool {
+        let optional = !tool.requires_authorization_details();
+        let Some(details) = &self.authorization_details else {
+            return optional;
+        };
+        let Some(entries) = details.as_array() else {
+            return false;
+        };
+        // Validate the entire array before accepting even a matching first entry.
+        if entries.iter().any(|e| !e["type"].is_string()) {
+            return false;
+        }
+        let mut calls = entries
+            .iter()
+            .filter(|e| e["type"] == "mcp_tool_call")
+            .peekable();
+        if calls.peek().is_none() {
+            return optional;
+        }
+        let Ok(hash) = crate::audit::decision_journal::args_sha256(arguments.clone()) else {
+            return false;
+        };
+        calls.any(|e| e["tool"] == tool.name() && e["args_sha256"] == hash)
+    }
+
     fn step_up_challenge(&self, tool: &dyn Tool) -> Option<HeaderValue> {
         const ERROR: &str = r#"Bearer error="insufficient_user_authentication""#;
         let (acr, age) = tool.step_up();
@@ -193,6 +221,7 @@ pub(crate) async fn request_tool_context(
     state: &AppState,
     headers: &HeaderMap,
     tool_name: &str,
+    arguments: &Value,
 ) -> Result<(ToolContext, Arc<dyn Tool>), AuthError> {
     let auth = extract_auth_context(state, headers).await?;
     // Resolve aliases before deciding so the canonical tool is what gets
@@ -218,6 +247,9 @@ pub(crate) async fn request_tool_context(
         .map_err(|_| (StatusCode::FORBIDDEN, "Tool call rejected"))?;
     if auth.step_up_challenge(tool.as_ref()).is_some() {
         return Err((StatusCode::UNAUTHORIZED, "insufficient_user_authentication"));
+    }
+    if !auth.allows_tool_call(tool.as_ref(), arguments) {
+        return Err((StatusCode::FORBIDDEN, "Tool call not authorized"));
     }
     Ok((ctx, tool))
 }
@@ -537,6 +569,7 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         &self,
         requested: &str,
         tool: &dyn Tool,
+        arguments: &Value,
         ctx: &ToolContext,
     ) -> Result<(), String> {
         // Approval of the primary operation never covers an alternate target.
@@ -554,6 +587,9 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         check_tool_policy(self.state, tool, ctx)?;
         if self.auth.step_up_challenge(tool).is_some() {
             return Err("Step-up authentication required".into());
+        }
+        if !self.auth.allows_tool_call(tool, arguments) {
+            return Err("Tool call not authorized".into());
         }
         Ok(())
     }
@@ -638,6 +674,7 @@ pub(super) fn auth_context_from_claims(
     Ok(AuthContext {
         acr: claims.acr.clone(),
         auth_time: claims.auth_time,
+        authorization_details: claims.authorization_details.clone(),
         user_id: Some(claims.sub.clone()),
         user_email: claims.email.clone(),
         tenant_id: tenant.to_string(),
@@ -1776,6 +1813,16 @@ async fn mcp_tools_call_inner(
             .await?;
         let marker = Extension(StepUpRequired(challenge.clone()));
         return Ok((marker, [("www-authenticate", challenge)], denied).into_response());
+    }
+
+    if !auth.allows_tool_call(tool.as_ref(), &arguments) {
+        return decision
+            .deny(
+                "authorization_details_mismatch",
+                StatusCode::FORBIDDEN,
+                "Tool call not authorized",
+            )
+            .await;
     }
 
     let mut approval = None;

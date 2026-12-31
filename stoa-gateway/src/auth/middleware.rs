@@ -645,6 +645,7 @@ mod tests {
         Claims {
             acr: None,
             auth_time: None,
+            authorization_details: None,
             amr: None,
             sub: "user-123".to_string(),
             exp: chrono::Utc::now().timestamp() + 3600,

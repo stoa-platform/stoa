@@ -128,6 +128,7 @@ pub(crate) fn local_dev_claims() -> Claims {
     Claims {
         acr: None,
         auth_time: None,
+        authorization_details: None,
         amr: None,
         sub: LOCAL_DEV_SUBJECT.to_string(),
         exp: now + 3600,

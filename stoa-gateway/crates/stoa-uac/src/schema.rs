@@ -61,6 +61,8 @@ pub struct EndpointLlm {
     pub required_acr: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_auth_age_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_authorization_details: bool,
     /// Example inputs for MCP clients and smoke validation
     pub examples: Vec<EndpointLlmExample>,
 }
@@ -919,6 +921,7 @@ mod tests {
                 requires_human_approval: false,
                 required_acr: None,
                 max_auth_age_secs: None,
+                require_authorization_details: false,
                 examples: vec![EndpointLlmExample {
                     input: serde_json::json!({"verbose": false}),
                     expected_output_contains: Some(serde_json::json!({"status": "ok"})),
@@ -952,6 +955,7 @@ mod tests {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![sample_llm_example()],
         });
         spec.endpoints[1].llm = Some(EndpointLlm {
@@ -963,6 +967,7 @@ mod tests {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![sample_llm_example()],
         });
 
@@ -982,6 +987,7 @@ mod tests {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![sample_llm_example()],
         });
 
@@ -1003,6 +1009,7 @@ mod tests {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![],
         });
 
@@ -1024,6 +1031,7 @@ mod tests {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!("pay_123"),
                 expected_output_contains: None,

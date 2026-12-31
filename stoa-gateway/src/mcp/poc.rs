@@ -1065,6 +1065,9 @@ async fn authorize_and_execute_poc_tool(
     if tool.step_up() != (None, None) {
         return Err((-32003, "Step-up authentication required"));
     }
+    if tool.requires_authorization_details() {
+        return Err((-32003, "Authorization details required"));
+    }
     let canonical_name = tool.name();
 
     // 6. Signed role policy intersection (restrictive only) + anti-rollback + session

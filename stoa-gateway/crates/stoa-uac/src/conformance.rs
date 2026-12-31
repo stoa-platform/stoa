@@ -116,6 +116,7 @@ fn uac_v1_round_trip_preserves_the_wire_format() {
     let mut protected = contract();
     protected["endpoints"][0]["llm"]["required_acr"] = json!("urn:acr:2");
     protected["endpoints"][0]["llm"]["max_auth_age_secs"] = json!(u64::MAX);
+    protected["endpoints"][0]["llm"]["require_authorization_details"] = json!(true);
     cases.push(protected);
     for mut input in [draft, llm] {
         input.as_object_mut().unwrap().remove("endpoints");

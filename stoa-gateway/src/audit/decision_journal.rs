@@ -189,6 +189,10 @@ pub(crate) struct DecisionRecord {
     pub policy_version: Option<u64>,
 }
 
+/// Lowercase SHA-256 hex of compact UTF-8 JSON. Sort keys by Unicode code point
+/// recursively, including objects in arrays. Use serde_json's parsed number spelling
+/// (1 and 1.0 differ). Duplicate keys already collapsed to the last value, as
+/// forwarded to the tool. This is not RFC 8785.
 pub(crate) fn args_sha256(mut args: serde_json::Value) -> io::Result<String> {
     args.sort_all_objects();
     use std::fmt::Write as _;

@@ -1,6 +1,6 @@
 # Helm Chart Release — creates GitHub Release when Chart.yaml version changes
 # Triggers on push to main with changes in charts/ directory.
-# Creates a git tag helm-vX.Y.Z and attaches the helm package tarball.
+# Creates a signed git tag helm-vX.Y.Z and attaches the helm package tarball and its SBOM.
 
 name: Helm Chart Release
 
@@ -11,12 +11,16 @@ on:
       - "charts/stoa-platform/Chart.yaml"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: release-signing  # key and tagger of the signed tag
+    permissions:
+      contents: write  # tag, GitHub release and assets
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -25,37 +29,62 @@ jobs:
       - name: Extract chart version
         id: version
         run: |
-          VERSION=$(grep '^version:' charts/stoa-platform/Chart.yaml | awk '{print $2}')
-          APP_VERSION=$(grep '^appVersion:' charts/stoa-platform/Chart.yaml | awk '{print $2}' | tr -d '"')
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "app_version=$APP_VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=helm-v${VERSION}" >> "$GITHUB_OUTPUT"
+          set -euo pipefail
+          export LC_ALL=C
+          chart=charts/stoa-platform/Chart.yaml
+          VERSION=$(sed -nE 's/^version:[[:space:]]+"?([^"]*)"?$/\1/p' "$chart")
+          APP_VERSION=$(sed -nE 's/^appVersion:[[:space:]]+"?([^"]*)"?$/\1/p' "$chart")
+          # Same SemVer 2.0.0 grammar as release_app_version.py. Bash matches the whole
+          # string, so an extra line cannot pass.
+          number='(0|[1-9][0-9]*)'
+          prerelease='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^$number\.$number\.$number(-$prerelease(\.$prerelease)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"
+          for value in "$VERSION" "$APP_VERSION"; do
+            if ! [[ "$value" =~ $semver ]]; then
+              printf '::error::%q in %s is not a semantic version\n' "$value" "$chart"
+              exit 1
+            fi
+          done
+          {
+            echo "version=$VERSION"
+            echo "app_version=$APP_VERSION"
+            echo "tag=helm-v$VERSION"
+          } >> "$GITHUB_OUTPUT"
           echo "Chart version: $VERSION, App version: $APP_VERSION"
 
-      - name: Check if tag exists
-        id: check_tag
+      - name: Check if the release exists
+        id: check_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
         run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          if git tag -l "$TAG" | grep -q "$TAG"; then
-            echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "Tag $TAG already exists, skipping release"
-          else
-            echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "Tag $TAG does not exist, will create release"
-          fi
+          set -euo pipefail
+          # Look at the release, not only the tag: a run that failed after pushing
+          # the tag must be able to finish on retry.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | "\(.tag_name) \(.draft)"')
+          case "$(awk -v tag="$TAG" '$1 == tag { print $2 }' <<< "$releases")" in
+            "")
+              echo "exists=false" >> "$GITHUB_OUTPUT"
+              echo "Release $TAG does not exist, will create it" ;;
+            false)
+              echo "exists=true" >> "$GITHUB_OUTPUT"
+              echo "Release $TAG already exists, will verify it" ;;
+            *)
+              echo "::error::$TAG has a draft or several releases. Review and delete the drafts, then rerun this job"
+              exit 1 ;;
+          esac
 
       - name: Install Helm
-        if: steps.check_tag.outputs.exists == 'false'
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
         with:
           version: v3.14.0
 
       - name: Lint chart
-        if: steps.check_tag.outputs.exists == 'false'
+        if: steps.check_release.outputs.exists == 'false'
         run: helm lint charts/stoa-platform
 
       - name: Package chart
-        if: steps.check_tag.outputs.exists == 'false'
+        if: steps.check_release.outputs.exists == 'false'
         run: |
           python3 -B scripts/ci/release_legal.py --dest charts/stoa-platform
           helm package charts/stoa-platform --destination /tmp/helm-release/
@@ -65,20 +94,95 @@ jobs:
           echo "Package contents:"
           ls -la /tmp/helm-release/
 
-      - name: Create tag and release
-        if: steps.check_tag.outputs.exists == 'false'
+      - name: Generate the chart SBOM
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          archive="/tmp/helm-release/stoa-platform-$VERSION.tgz"
+          helm show chart "$archive" | python3 -B scripts/ci/release_sbom.py metadata "$VERSION" "$APP_VERSION"
+          helm template stoa-platform "$archive" \
+            | python3 -B scripts/ci/release_sbom.py chart "$archive" "$VERSION" \
+            > "/tmp/helm-release/helm-v$VERSION.spdx.json"
+
+      # Chart.yaml can change without a version bump, so the tag may point to an older commit.
+      # Nothing published is replaced: only a missing SBOM is added.
+      - name: Verify the existing release
+        if: steps.check_release.outputs.exists == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          TAG="${{ steps.version.outputs.tag }}"
-          VERSION="${{ steps.version.outputs.version }}"
-          APP_VERSION="${{ steps.version.outputs.app_version }}"
+          set -euo pipefail
+          git fetch --no-tags --force origin "refs/tags/$TAG:refs/tags/$TAG"
+          revision=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          if ! git merge-base --is-ancestor "$revision" "$GITHUB_SHA"; then
+            echo "::error::$TAG points to $revision, which is not on main"
+            exit 1
+          fi
+          chart=$(git show "$revision:charts/stoa-platform/Chart.yaml") || true
+          tagged=$(sed -nE 's/^version:[[:space:]]+"?([^"]*)"?$/\1/p' <<< "$chart")
+          # appVersion can change later without a version bump, so read it from the tagged commit.
+          app_version=$(sed -nE 's/^appVersion:[[:space:]]+"?([^"]*)"?$/\1/p' <<< "$chart")
+          if [ "$tagged" != "$VERSION" ]; then
+            echo "::error::$TAG points to $revision, which does not contain chart version $VERSION"
+            exit 1
+          fi
+          python3 -B scripts/ci/release_tag.py verify "$TAG" "$revision"
+
+          # Check the SBOM against the published archive. A rebuilt one can differ byte for byte.
+          archive="stoa-platform-$VERSION.tgz"
+          sbom="$TAG.spdx.json"
+          assets=$(gh release view "$TAG" --json assets --jq '.assets[].name')
+          if ! grep -qxF -- "$archive" <<< "$assets"; then
+            echo "::error::Release $TAG has no chart archive $archive"
+            exit 1
+          fi
+          dir=$(mktemp -d)
+          gh release download "$TAG" --pattern "$archive" --dir "$dir"
+          helm show chart "$dir/$archive" | python3 -B scripts/ci/release_sbom.py metadata "$VERSION" "$app_version"
+          helm template stoa-platform "$dir/$archive" > "$dir/manifests.yaml"
+          if grep -qxF -- "$sbom" <<< "$assets"; then
+            gh release download "$TAG" --pattern "$sbom" --dir "$dir"
+            python3 -B scripts/ci/release_sbom.py verify-chart "$dir/$sbom" "$dir/$archive" "$VERSION" < "$dir/manifests.yaml"
+          else
+            python3 -B scripts/ci/release_sbom.py chart "$dir/$archive" "$VERSION" < "$dir/manifests.yaml" > "$dir/$sbom"
+            gh release upload "$TAG" "$dir/$sbom"
+            echo "Added the missing SBOM to $TAG"
+          fi
+
+      # Never move an existing tag. The next step accepts it only if it is signed at this commit.
+      - name: Sign the missing tag
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_KEY_TYPE: ${{ vars.RELEASE_SIGNING_KEY_TYPE }}
+          RELEASE_TAGGER_NAME: ${{ vars.RELEASE_TAGGER_NAME }}
+          RELEASE_TAGGER_EMAIL: ${{ vars.RELEASE_TAGGER_EMAIL }}
+        run: |
+          set -euo pipefail
+          remote=$(env -u RELEASE_SIGNING_KEY git ls-remote --tags origin "refs/tags/$TAG")
+          if [ -z "$remote" ]; then
+            python3 -B scripts/ci/release_tag.py sign "$TAG" "$GITHUB_SHA"
+          fi
+
+      - name: Create the release
+        if: steps.check_release.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          APP_VERSION: ${{ steps.version.outputs.app_version }}
+        run: |
           TARBALL=$(ls /tmp/helm-release/stoa-platform-*.tgz)
+          python3 -B scripts/ci/release_tag.py verify "$TAG" "$GITHUB_SHA"
 
-          git tag "$TAG"
-          git push origin "$TAG"
-
-          gh release create "$TAG" "$TARBALL" \
+          gh release create "$TAG" "$TARBALL" "/tmp/helm-release/$TAG.spdx.json" --verify-tag \
             --title "Helm Chart $VERSION" \
             --notes "## stoa-platform Helm Chart v${VERSION}
 

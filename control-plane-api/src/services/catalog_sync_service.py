@@ -25,7 +25,13 @@ from src.services.catalog_api_definition import (
 )
 from src.services.catalog_deployment_reconciler import CatalogDeploymentReconciler
 from src.services.git_provider import GitProvider
-from src.services.mcp_sync_service import synced_documentation_url
+from src.services.mcp_sync_service import (
+    ServerNameTakenError,
+    check_server_owner,
+    declared_tools,
+    server_owner,
+    synced_documentation_url,
+)
 from src.tenant_id import is_valid_new_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -55,6 +61,11 @@ def metadata_update_preserving_lifecycle(projected_metadata: dict):
             func.jsonb_build_object("lifecycle", APICatalog.api_metadata["lifecycle"])
         )
     )
+
+
+def _naive_utc_now() -> datetime:
+    """The MCP tables store UTC without a time zone, and asyncpg refuses any other date there."""
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class CatalogSyncService:
@@ -540,14 +551,18 @@ class CatalogSyncService:
                 failed += 1
                 continue
 
-            seen_servers.add(server_name)
-
             try:
                 await self._upsert_mcp_server(tenant_id, server_data, commit_sha)
                 synced += 1
+            except ServerNameTakenError as e:
+                logger.warning(f"Skipped MCP server {tenant_id}/{server_name}: {e}")
+                failed += 1
+                continue  # Not seen: the record is not about this declaration.
             except Exception as e:
                 logger.warning(f"Failed to upsert MCP server {tenant_id}/{server_name}: {e}")
                 failed += 1
+
+            seen_servers.add(server_name)
 
         return synced, failed
 
@@ -559,7 +574,15 @@ class CatalogSyncService:
     ) -> None:
         """Upsert a single MCP server into the mcp_servers table."""
         server_name = server_data["name"]
-        now = datetime.now(UTC)
+        owner = server_owner(tenant_id)
+        now = _naive_utc_now()
+
+        # Check if server exists
+        result = await self.db.execute(select(MCPServer).where(MCPServer.name == server_name))
+        existing = result.scalar_one_or_none()
+        if existing:
+            check_server_owner(existing, owner)
+        tools = list(declared_tools(server_data.get("tools")).values())
 
         # Map category string to enum
         category_str = server_data.get("category", "public")
@@ -570,17 +593,12 @@ class CatalogSyncService:
         }
         category = category_map.get(category_str, MCPServerCategory.PUBLIC)
 
-        # Check if server exists
-        result = await self.db.execute(select(MCPServer).where(MCPServer.name == server_name))
-        existing = result.scalar_one_or_none()
-
         if existing:
             # Update existing server
             existing.display_name = server_data.get("display_name", server_name)
             existing.description = server_data.get("description", "")
             existing.icon = server_data.get("icon", "")
             existing.category = category
-            existing.tenant_id = tenant_id if tenant_id != "_platform" else None
             existing.visibility = server_data.get("visibility", {"public": True})
             existing.requires_approval = server_data.get("requires_approval", False)
             existing.auto_approve_roles = server_data.get("auto_approve_roles", [])
@@ -595,7 +613,7 @@ class CatalogSyncService:
             existing.updated_at = now
 
             # Sync tools
-            await self._sync_server_tools(existing.id, server_data.get("tools", []))
+            await self._sync_server_tools(existing.id, tools)
         else:
             # Create new server
             import uuid
@@ -608,7 +626,7 @@ class CatalogSyncService:
                 description=server_data.get("description", ""),
                 icon=server_data.get("icon", ""),
                 category=category,
-                tenant_id=tenant_id if tenant_id != "_platform" else None,
+                tenant_id=owner,
                 visibility=server_data.get("visibility", {"public": True}),
                 requires_approval=server_data.get("requires_approval", False),
                 auto_approve_roles=server_data.get("auto_approve_roles", []),
@@ -626,56 +644,56 @@ class CatalogSyncService:
             await self.db.flush()
 
             # Sync tools
-            await self._sync_server_tools(server_id, server_data.get("tools", []))
+            await self._sync_server_tools(server_id, tools)
 
     async def _sync_server_tools(
         self,
         server_id,
         tools_data: list[dict],
     ) -> None:
-        """Sync tools for a server — replace all tools with Git data."""
-        # Delete existing tools
+        """Sync tools for a server. A declared tool keeps its ID, which subscriptions refer to."""
         result = await self.db.execute(select(MCPServerTool).where(MCPServerTool.server_id == server_id))
-        existing_tools = result.scalars().all()
-        for tool in existing_tools:
-            await self.db.delete(tool)
+        known = {tool.name: tool for tool in result.scalars().all()}
+        declared = declared_tools(tools_data)
+        now = _naive_utc_now()
+        for name, tool in known.items():
+            if name not in declared:
+                await self.db.delete(tool)
 
-        # Insert tools from Git
-        now = datetime.now(UTC)
-        for tool_data in tools_data:
-            tool = MCPServerTool(
-                server_id=server_id,
-                name=tool_data.get("name", ""),
-                display_name=tool_data.get("display_name", tool_data.get("name", "")),
-                description=tool_data.get("description", ""),
-                input_schema=tool_data.get("input_schema"),
-                enabled=tool_data.get("enabled", True),
-                requires_approval=tool_data.get("requires_approval", False),
-                endpoint=tool_data.get("endpoint"),
-                method=tool_data.get("method", "POST"),
-                timeout=tool_data.get("timeout", "30s"),
-                rate_limit=tool_data.get("rate_limit", 60),
-                created_at=now,
-                updated_at=now,
-            )
-            self.db.add(tool)
+        for name, tool_data in declared.items():
+            values = {
+                "display_name": tool_data.get("display_name", name),
+                "description": tool_data.get("description", ""),
+                "input_schema": tool_data.get("input_schema"),
+                "enabled": tool_data.get("enabled", True),
+                "requires_approval": tool_data.get("requires_approval", False),
+                "endpoint": tool_data.get("endpoint"),
+                "method": tool_data.get("method", "POST"),
+                "timeout": tool_data.get("timeout", "30s"),
+                "rate_limit": tool_data.get("rate_limit", 60),
+                "updated_at": now,
+            }
+            if name in known:
+                for field, value in values.items():
+                    setattr(known[name], field, value)
+            else:
+                self.db.add(MCPServerTool(server_id=server_id, name=name, created_at=now, **values))
 
     async def _mark_orphan_mcp_servers(self, seen_servers: set[str]) -> int:
         """Mark MCP servers as orphan if they're no longer in Git."""
         result = await self.db.execute(
-            select(MCPServer.name).where(MCPServer.sync_status != MCPServerSyncStatus.ORPHAN)
+            select(MCPServer.name, MCPServer.id).where(MCPServer.sync_status != MCPServerSyncStatus.ORPHAN)
         )
-        db_servers = {row[0] for row in result.fetchall()}
-
-        orphans = db_servers - seen_servers
+        # By ID: the name may go to a new record before the update.
+        orphans = [server_id for name, server_id in result.fetchall() if name not in seen_servers]
         if orphans:
-            for server_name in orphans:
+            for server_id in orphans:
                 await self.db.execute(
                     update(MCPServer)
-                    .where(MCPServer.name == server_name)
+                    .where(MCPServer.id == server_id)
                     .values(
                         sync_status=MCPServerSyncStatus.ORPHAN,
-                        last_synced_at=datetime.now(UTC),
+                        last_synced_at=_naive_utc_now(),
                     )
                 )
 

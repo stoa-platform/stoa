@@ -367,12 +367,17 @@ sends the same notifications as when a subscription is revoked, and removes the
 gateway applications. The STOA gateway stops serving the API at its next poll of
 the route table. Kong and Envoy agents reconcile removal requests when polling.
 
+The webMethods agent deletes the API from webMethods at its next poll or on the
+removal event, then confirms removal. In `legacy`, `dual` and `sse_only` modes,
+deleting the API requires a webMethods agent that advertises `route_removal`.
+Upgrade `stoa-connect` before retrying deletion. If you only undeploy the API
+from an older agent, the deployment stays in `deleting` with an upgrade message.
+The upgraded agent then removes the route automatically.
+
 Deletion returns HTTP 409 and rolls back if any gateway lacks a supported
-removal path. This includes webMethods agents in `legacy`, `dual` and
-`sse_only` mode. The agent does not process removal requests over SSE.
-Direct push deployments require a gateway resource ID and an enabled sync
-engine. Verify route removal on the affected gateway before retiring its
-deployment and retrying deletion.
+removal path. Direct push deployments require a gateway resource ID and an
+enabled sync engine. Verify route removal on the affected gateway before
+retiring its deployment and retrying deletion.
 
 ## Legacy Deployment Hardening
 

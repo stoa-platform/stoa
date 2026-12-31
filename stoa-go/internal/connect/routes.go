@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -56,6 +57,7 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 	}
 
 	_, isKong := adapter.(*adapters.KongAdapter)
+	_, isWebMethods := adapter.(*adapters.WebMethodsAdapter)
 	if isKong && gatewayID == "" {
 		// No route can be matched with this gateway.
 		span.SetStatus(codes.Error, "gateway not registered")
@@ -66,7 +68,7 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 	// Read before the live routes: an API published again in between is then
 	// removed and written back, instead of being removed after its publication.
 	var removals []adapters.Route
-	if isKong {
+	if isKong || (isWebMethods && gatewayID != "") {
 		var err error
 		if removals, err = a.fetchRemovals(ctx, gatewayID); err != nil {
 			span.RecordError(err)
@@ -122,6 +124,11 @@ func (a *Agent) RunRouteSync(ctx context.Context, adapter adapters.GatewayAdapte
 		span.RecordError(syncErr)
 		span.SetStatus(codes.Error, "sync routes failed")
 		log.Printf("route-sync: push error: %v", syncErr)
+		if isWebMethods && slices.ContainsFunc(results, func(r SyncedRouteResult) bool {
+			return r.Status == "failed" && isRemoval(routes, r.DeploymentID)
+		}) {
+			a.state.removalRefused(gatewayID)
+		}
 		return
 	}
 
@@ -162,9 +169,14 @@ func (a *Agent) fetchRemovals(ctx context.Context, gatewayID string) ([]adapters
 	var removals []adapters.Route
 	for _, dep := range cfg.PendingDeployments {
 		if dep.SyncStatus == "deleting" {
+			name := dep.apiName()
 			removals = append(removals, adapters.Route{
-				DeploymentID:      dep.ID,
-				APICatalogID:      dep.APICatalogID,
+				DeploymentID: dep.ID,
+				APICatalogID: dep.APICatalogID,
+				Name:         name,
+				NameInUse: slices.ContainsFunc(cfg.PendingDeployments, func(other PendingDeployment) bool {
+					return other.SyncStatus != "deleting" && adapters.WebMethodsAPIName(other.apiName()) == adapters.WebMethodsAPIName(name)
+				}),
 				Generation:        dep.Generation,
 				Activated:         false,
 				Removing:          true,
@@ -173,6 +185,16 @@ func (a *Agent) fetchRemovals(ctx context.Context, gatewayID string) ([]adapters
 		}
 	}
 	return removals, nil
+}
+
+// apiName returns the name that the route table gives to the API of a deployment.
+func (d PendingDeployment) apiName() string {
+	var state struct {
+		Name       string `json:"api_name"`
+		LegacyName string `json:"apiName"`
+	}
+	_ = json.Unmarshal(d.DesiredState, &state) // without a name, the removal is refused
+	return cmp.Or(state.Name, state.LegacyName)
 }
 
 // reconcileRemoval checks a removal received as an event, which can be late or

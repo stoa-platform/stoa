@@ -139,7 +139,7 @@ func (a *Agent) Register(ctx context.Context, healthPort string) error {
 		Mode:             "connect",
 		Version:          a.cfg.Version,
 		Environment:      a.cfg.Environment,
-		Capabilities:     []string{"policy_sync", "health_monitoring"},
+		Capabilities:     []string{"policy_sync", "health_monitoring", "route_removal"},
 		AdminURL:         fmt.Sprintf("http://%s:%s", a.cfg.InstanceName, healthPort),
 		TargetGatewayURL: a.cfg.TargetGatewayURL,
 		PublicURL:        a.cfg.PublicURL,

@@ -583,6 +583,25 @@ async def test_regression_rollback_discards_removal_events(
 
 
 @pytest.mark.parametrize("mode", ["legacy", "dual", "sse_only"])
+async def test_regression_delete_waits_for_webmethods_agent_with_route_removal(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setattr(settings, "DEPLOY_MODE", mode)
+    await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+    gateway.gateway_type = GatewayType.STOA
+    gateway.target_gateway_type = "webmethods"
+    gateway.deployment_mode = "connect"
+    gateway.capabilities = ["route_removal"]
+    await db.commit()
+
+    assert (await _delete(db)).status_code == 200
+    await db.refresh(row)
+    assert (row.sync_status, row.sync_error) == (DeploymentSyncStatus.DELETING, None)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "dual", "sse_only"])
 async def test_regression_unsupported_agent_removal_refuses_delete(
     db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:

@@ -44,6 +44,7 @@ changes are covered by the version sections below and by the per-component
 - Accessibility improvements across the Console and the Developer Portal, including form labels bound to their controls (#2870, #2895).
 
 ### Fixed
+- Undeploying an API from webMethods deletes it from the gateway. The `stoa-connect` agent used to ignore removals, so the gateway kept serving the API. Upgrade `stoa-connect` with the control plane: until then, the deployment stays in `deleting` with an error that asks for this upgrade.
 - Enabling a protocol binding no longer empties a contract that a STOA gateway already serves. The control plane does not send a contract without endpoints and stores the reason in the `generation_error` field of the binding. It sends no contract to the gateways until it can include the endpoints; publish them with `stoactl`.
 - The control plane API keeps answering other requests while Vault does not answer. Each call to Vault used to block the whole process until its timeout, 3 seconds by default, and calls for several gateways added up.
 - The gateway keeps trying to reach the upstream MCP server of a `ToolSet`, with a delay growing from 1 to 60 seconds. An upstream that was down when the gateway started used to leave the `ToolSet` without tools until it was edited. Up to 16 `ToolSet` resources connect at the same time, so a slow upstream no longer holds up all the others.

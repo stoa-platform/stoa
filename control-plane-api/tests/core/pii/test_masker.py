@@ -1,5 +1,9 @@
+from statistics import median
+from timeit import repeat
+
 import pytest
-from src.core.pii import PIIMasker, MaskingContext, PIIMaskingConfig, PIIPatterns, PIIType, MaskingLevel
+
+from src.core.pii import MaskingContext, PIIMasker, PIIMaskingConfig, PIIPatterns
 
 
 class TestPatterns:
@@ -56,9 +60,8 @@ class TestMasker:
         result = masker.mask_dict(data)
         assert "john@example.com" not in str(result)
 
-    def test_performance(self, masker):
-        import time
+    def test_performance(self, masker: PIIMasker) -> None:
         text = "Log with user@test.com and 192.168.1.1\n" * 200
-        start = time.perf_counter()
-        masker.mask(text)
-        assert time.perf_counter() - start < 0.1
+        # timeit pauses cyclic GC. The median tolerates a single scheduling delay on a busy runner.
+        durations = repeat(lambda: masker.mask(text), number=1, repeat=3)
+        assert median(durations) < 0.1

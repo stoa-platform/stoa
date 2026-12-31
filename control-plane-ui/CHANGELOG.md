@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.19.3](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.19.2...control-plane-ui-v1.19.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **ci:** merge origin/main into pre-push gate branch ([#4641](https://github.com/stoa-platform/stoa/issues/4641)) ([e37b28d](https://github.com/stoa-platform/stoa/commit/e37b28d5229a83bc67a07bea958a5ac4483b9d8f))
+* **ui:** tell where a deleted contract is still served ([4f6ce56](https://github.com/stoa-platform/stoa/commit/4f6ce560970561424ccdb2b450bb3ed1d71584ee))
+* **ui:** tell where a deleted contract is still served ([6965716](https://github.com/stoa-platform/stoa/commit/696571641c50482a2b830eef55f61baf81fc3c97))
+
 ## [1.19.2](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.19.1...control-plane-ui-v1.19.2) (2026-12-28)
 
 

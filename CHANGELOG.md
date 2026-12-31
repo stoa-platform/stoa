@@ -55,6 +55,7 @@ changes are covered by the version sections below and by the per-component
 - The `stoa-platform` chart ships the current gateway authorization policy instead of an outdated copy. Behind the chart, `tenant-admin` and `devops` callers now need `stoa:audit` for audit tools, and `devops` needs `stoa:execute` for subscription tools.
 - The gateway starts again after a write to its audit queue failed halfway, for example on a full disk. The partial line no longer corrupts the next event.
 - The control plane writes mutating requests to the PostgreSQL audit trail whether or not OpenSearch is connected, and once the request is finished. OpenSearch is best-effort.
+- Clients with an OAuth subscription created in the Portal can call the API through the gateway. The control plane answered 404 because it compared the catalog UUID sent by the gateway with the slug stored in the subscription, so the gateway refused the call with HTTP 403.
 - The Keycloak login form now prompts for a username when the realm disables email login (CAB-3276).
 - The gateway now distributes round-robin requests evenly across healthy backends when it skips an unhealthy backend.
 - The gateway now bounds upstream requests sent through the Pingora connection pool, which the published image uses: 5 seconds to connect and 30 seconds in total, then HTTP 504. An unreachable backend used to hold a request for more than two minutes, and a silent one had no limit.

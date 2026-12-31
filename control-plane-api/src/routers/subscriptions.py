@@ -1265,7 +1265,14 @@ async def validate_subscription_oauth(
     """
     repo = SubscriptionRepository(db)
 
-    subscription = await repo.get_by_oauth_client_and_api(body.oauth_client_id, body.api_id)
+    # Gateway routes are keyed by catalog UUID; Portal subscriptions store the catalog api_id.
+    entry = await CatalogRepository(db).get_route_owner(body.api_id)
+    subscription = None
+    if entry is None:
+        # Routes registered by application provisioning are keyed by the subscription api_id.
+        subscription = await repo.get_by_oauth_client_and_api(body.oauth_client_id, body.api_id)
+    elif entry.deleted_at is None:
+        subscription = await repo.get_by_oauth_client_and_catalog_entry(body.oauth_client_id, entry, body.api_id)
 
     if not subscription:
         raise HTTPException(status_code=404, detail="No active subscription found for this client and API")
@@ -1300,7 +1307,7 @@ async def validate_subscription_oauth(
         application_id=subscription.application_id,
         application_name=subscription.application_name,
         subscriber_id=subscription.subscriber_id,
-        api_id=subscription.api_id,
+        api_id=str(entry.id) if entry else subscription.api_id,
         api_name=subscription.api_name,
         tenant_id=subscription.tenant_id,
         plan_id=subscription.plan_id,

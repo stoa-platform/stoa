@@ -7,6 +7,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from src.models.catalog import APICatalog
 from src.models.consumer import Consumer
 from src.models.plan import Plan
 from src.models.portal_application import PortalApplication
@@ -81,6 +82,43 @@ class SubscriptionRepository:
                     Subscription.status == SubscriptionStatus.ACTIVE,
                 )
             )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_by_oauth_client_and_catalog_entry(
+        self, oauth_client_id: str, entry: APICatalog, route_id: str
+    ) -> Subscription | None:
+        """Get the active subscription of an OAuth2 client to one catalog entry, in the tenant of that entry.
+
+        A subscription stores either the slug or the UUID of the entry, so a client can hold
+        both. An expired row must not hide a live one.
+        """
+        # Soft-deleted APIs can still have outstanding subscriptions.
+        others = select(APICatalog.id).where(APICatalog.tenant_id == entry.tenant_id, APICatalog.id != entry.id)
+        catalog_id = str(entry.id)
+        # UUID parsing normalizes the route, but a slug can use either spelling.
+        ambiguous_route = others.where(APICatalog.api_id.in_([route_id, catalog_id])).exists()
+
+        slug_match = Subscription.api_id == entry.api_id
+        try:
+            slug_uuid = UUID(str(entry.api_id))
+        except ValueError:
+            pass
+        else:
+            # A slug that names another API by UUID cannot prove access to this one.
+            slug_match = and_(slug_match, ~others.where(APICatalog.id == slug_uuid).exists())
+
+        result = await self.session.execute(
+            select(Subscription)
+            .where(
+                Subscription.oauth_client_id == oauth_client_id,
+                Subscription.tenant_id == entry.tenant_id,
+                ~ambiguous_route,
+                or_(Subscription.api_id == catalog_id, slug_match),
+                Subscription.status == SubscriptionStatus.ACTIVE,
+            )
+            .order_by(Subscription.expires_at.desc().nulls_first(), Subscription.created_at.desc())
+            .limit(1)
         )
         return result.scalar_one_or_none()
 

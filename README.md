@@ -101,7 +101,8 @@ To try the Console and the Portal, follow the [local demo runbook](docs/runbooks
 
 ## AI Usage & Commit Provenance
 
-AI-assisted contributions are welcome when AI involvement is transparent and a human verifies the final change.
+AI-assisted contributions are welcome when AI involvement is transparent and a named person stays accountable for the change.
+A maintainer reads the final diff before merge, except for limited changes delegated to AI agents under published conditions: see [Review Before Merge](CONTRIBUTING.md#review-before-merge).
 Commits must be signed and carry the DCO sign-off: see the [AI usage policy and commit trailers](CONTRIBUTING.md#ai-usage-policy).
 
 ## License

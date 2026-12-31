@@ -388,6 +388,15 @@ type ContractListResponse struct {
 	Total int        `json:"total"`
 }
 
+// DeleteContractResponse represents the response from deleting a contract.
+// The API deletes nothing on the gateways. Gateways holds the state of the
+// contract on each STOA gateway that the caller can see: "served", "not_found"
+// on the replica that answered, or "not_checked". It is empty with an older API.
+type DeleteContractResponse struct {
+	ID       string            `json:"id"`
+	Gateways map[string]string `json:"gateways"`
+}
+
 // ---- Service Account Types (CAB-2053) ----
 
 // ServiceAccount represents a service account from the STOA API

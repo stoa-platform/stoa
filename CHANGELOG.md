@@ -18,6 +18,8 @@ changes are covered by the version sections below and by the per-component
 
 - The Keycloak pages follow the STOA brand: its logo, its emerald and violet colours, and a light and a dark mode that follow the browser. This covers every login page, such as password reset, one-time codes, registration, errors and profile updates, and the account console.
 - Rework the README first screen: the existing logo, a one-line pitch aligned with the repository description (access control, credential brokering, audit logging), and plainer wording. The local starting point remains the local demo runbook.
+- Publish when a maintainer can delegate a merge to AI agents, and what a
+  maintainer always reads: see `CONTRIBUTING.md`, Review Before Merge.
 - Add a short "Your first contribution" path to `CONTRIBUTING.md`, a first-response target to `SUPPORT.md`, and replace expired or wrong Discord invite links with `discord.gostoa.dev`.
 - Clarify the public README with the API and agent gateway positioning, a focused access-control quickstart, deployment limits, and current CAB/Labs links.
 - The control plane reads the keys accepted in `X-Operator-Key` from the new `OPERATOR_API_KEYS` variable, separate from `GATEWAY_API_KEYS`. Set it before upgrading if you run the STOA operator or the gateway telemetry probe, and give them one of these keys.
@@ -43,6 +45,7 @@ changes are covered by the version sections below and by the per-component
 
 ### Fixed
 - Enabling a protocol binding no longer empties a contract that a STOA gateway already serves. The control plane does not send a contract without endpoints and stores the reason in the `generation_error` field of the binding. It sends no contract to the gateways until it can include the endpoints; publish them with `stoactl`.
+- The control plane API keeps answering other requests while Vault does not answer. Each call to Vault used to block the whole process until its timeout, 3 seconds by default, and calls for several gateways added up.
 - The gateway keeps trying to reach the upstream MCP server of a `ToolSet`, with a delay growing from 1 to 60 seconds. An upstream that was down when the gateway started used to leave the `ToolSet` without tools until it was edited. Up to 16 `ToolSet` resources connect at the same time, so a slow upstream no longer holds up all the others.
 - The gateway no longer connects to the upstream of a `ToolSet` without the credential configured in `upstream.auth`. It used to connect anonymously when it could not read the Secret; it now registers no tool and tries again. Before upgrading, allow the gateway to `get` each referenced Secret, which the chart does not do: see [ToolSet credentials](charts/stoa-platform/README.md#toolset-credentials).
 - The gateway warns at startup that `STOA_FEDERATION_UPSTREAMS` is not applied, and `GET /admin/federation/upstreams` returns `"applied": false`. No tool was ever registered from this setting: use `ToolSet` resources.
@@ -68,6 +71,7 @@ changes are covered by the version sections below and by the per-component
 - Gateways evaluate signed MCP permissions by serving server and exact tool name. A deny on server B no longer blocks the same name on server A when A explicitly allows it. Configure `STOA_MCP_SERVER_ID` or `STOA_MCP_TOOL_SERVER_IDS` before rollout (CAB-2749).
 - Mask backend credentials and sensitive diagnostics in MCP connector administration. To edit a masked URL, enter its full replacement or leave the field blank to keep it (CAB-2395).
 - The gateway can start locally in development without a control plane or identity provider. When `STOA_ENVIRONMENT=dev` is set and no Keycloak or control-plane URL is configured, MCP tool listing is available under a restricted local identity. Staging and production stay fail-closed. `STOA_ENVIRONMENT` accepts only the literals `dev`, `staging`, and `prod`.
+- Deleting a contract with the control plane API now tells which STOA gateways still serve a contract with the same tenant and name. The API deletes nothing on the gateways, because it cannot prove that it published the contract. `DELETE /v1/tenants/{tenant_id}/contracts/{contract_id}` answers 200 with the `name` of the deleted contract and a `gateways` object, and no longer 204 without a body. The state of a gateway is `served`, `not_found` on the replica that answered, or `not_checked` when the API cannot read it. Gateways that the caller cannot see are not listed.
 
 - Webhooks are emitted when a subscription is suspended or reactivated (#2784).
 - Gateway deprovisioning retries transient failures and records a distinct `DEPROVISIONING_FAILED` state, so revoked subscriptions no longer keep live gateway routes indefinitely (#2782).
@@ -78,6 +82,7 @@ changes are covered by the version sections below and by the per-component
 - Server-sent event listeners are closed when streams end (#2881).
 - Helm-created realms declare a single-valued `tenant_id` attribute with the same token mapper as the Console and Portal clients (#2997).
 - The GatewayInstance custom resource definition schema can be applied again (#2811).
+- `stoactl delete contract` warns when a STOA gateway still serves a contract with the same tenant and name, or could not be checked. Nothing is deleted on the gateways. An API that does not give this information shows no warning.
 - Install guides match what the Helm chart actually ships (#2981).
 - npm package manifests declare the Apache-2.0 license (#2889).
 

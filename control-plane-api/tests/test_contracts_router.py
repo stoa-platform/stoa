@@ -310,7 +310,7 @@ class TestDeleteContract:
         with patch(CACHE_PATH, mock_cache), TestClient(app_with_tenant_admin) as client:
             resp = client.delete(f"/v1/tenants/acme/contracts/{contract.id}")
 
-        assert resp.status_code == 204
+        assert resp.status_code == 200
         mock_db_session.delete.assert_awaited_once()
 
     def test_delete_contract_404(self, app_with_tenant_admin, mock_db_session):

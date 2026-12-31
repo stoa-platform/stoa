@@ -583,7 +583,7 @@ class TestContractsRouter:
         with TestClient(app_with_tenant_admin) as client:
             response = client.delete(f"/v1/tenants/acme/contracts/{sample_contract_data['id']}")
 
-        assert response.status_code == 204
+        assert response.status_code == 200
 
     def test_delete_contract_404(
         self, app_with_tenant_admin, mock_db_session

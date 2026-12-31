@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from prometheus_client import Counter
 
 from ..opensearch.log_writer import log_writer
+from ..tenant_id import UNATTRIBUTED_TENANT_ID
 
 logger = logging.getLogger("stoa.telemetry.collector")
 
@@ -66,11 +67,18 @@ class TelemetryCollector:
         elif not isinstance(ts, datetime):
             ts = now
 
+        # The text form of another type, such as "False", can be the name of a real tenant.
+        tenant_id = entry.get("tenant_id", "platform")
+        if isinstance(tenant_id, int) and not isinstance(tenant_id, bool):
+            tenant_id = str(tenant_id)
+        elif tenant_id is not None and not isinstance(tenant_id, str):
+            tenant_id = UNATTRIBUTED_TENANT_ID
+
         return {
             "timestamp": ts.isoformat(),
-            "gateway_type": entry.get("gateway_type", "unknown"),
+            "gateway_type": str(entry.get("gateway_type") or "unknown"),
             "gateway_id": entry.get("gateway_id"),
-            "tenant_id": entry.get("tenant_id", "platform"),
+            "tenant_id": tenant_id,
             "method": entry.get("method", "UNKNOWN"),
             "path": entry.get("path", "/"),
             "status": int(entry.get("status", 0)),

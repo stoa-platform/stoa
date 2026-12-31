@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.9.3](https://github.com/stoa-platform/stoa/compare/portal-v1.9.2...portal-v1.9.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **deps:** remove glob and rimraf from the portal lint toolchain ([586adf3](https://github.com/stoa-platform/stoa/commit/586adf37c1056e7ef64afc8cc8afbaf10b512451))
+* **deps:** remove glob and rimraf from the portal lint toolchain ([84a0600](https://github.com/stoa-platform/stoa/commit/84a0600ba97d6221162ad61ab5263ace65fd5adc))
+
 ## [1.9.2](https://github.com/stoa-platform/stoa/compare/portal-v1.9.1...portal-v1.9.2) (2026-12-30)
 
 

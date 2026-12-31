@@ -3,7 +3,6 @@
 Covers: /v1/tenants/{tenant_id}/contracts (CRUD, bindings, MCP tools) and /v1/mcp/generated-tools.
 """
 
-import json
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -400,7 +399,9 @@ class TestEnableBinding:
             pytest.param({}, id="omitted"),
         ],
     )
-    async def test_enable_binding_sends_persisted_policies(self, app_with_tenant_admin, monkeypatch, policy_fields):
+    async def test_enable_binding_keeps_policies_and_sends_nothing(
+        self, app_with_tenant_admin, monkeypatch, policy_fields
+    ):
         for column in GatewayInstance.__table__.columns:
             if isinstance(column.type, JSONB):
                 monkeypatch.setattr(column, "type", column.type.with_variant(JSON(), "sqlite"))
@@ -417,8 +418,6 @@ class TestEnableBinding:
 
         def mock_gateway(request: Request) -> Response:
             gateway_requests.append(request)
-            if request.method == "GET":
-                return Response(404)
             return Response(201, json={"name": "payment-service"})
 
         try:
@@ -448,7 +447,6 @@ class TestEnableBinding:
                     patch(CACHE_PATH, AsyncMock()),
                     patch(ADAPTER_PATH, AsyncMock(return_value=adapter)),
                     patch.object(adapter, "connect", new_callable=AsyncMock),
-                    patch.object(adapter, "deploy_contract", wraps=adapter.deploy_contract) as deploy_contract,
                 ):
                     contracts_url = "/v1/tenants/acme/contracts"
                     created = await client.post(contracts_url, json={"name": "payment-service", **policy_fields})
@@ -458,14 +456,8 @@ class TestEnableBinding:
                     enabled = await client.post(f"{contracts_url}/{contract_id}/bindings", json={"protocol": "rest"})
 
                 assert enabled.status_code == 200
-                deploy_contract.assert_awaited_once()
-                # The adapter reads the contract, then writes it (CAB-3313).
-                assert [request.method for request in gateway_requests] == ["GET", "POST"]
-                request = gateway_requests[1]
-                assert (request.method, request.url.path) == ("POST", "/admin/contracts")
-                for payload in (deploy_contract.await_args.args[0], json.loads(request.content)):
-                    assert ("policies" in payload) == ("policies" in policy_fields)
-                    assert payload.get("policies") == policy_fields.get("policies")
+                # Without endpoints, the contract would replace the one the gateway serves.
+                assert gateway_requests == []
         finally:
             await engine.dispose()
 

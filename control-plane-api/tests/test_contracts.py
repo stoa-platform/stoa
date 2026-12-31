@@ -347,10 +347,10 @@ class TestContractsRouter:
         assert response.status_code == 409
         assert "already enabled" in response.json()["detail"]
 
-    def test_enable_binding_dispatches_to_stoa_gateway(
+    def test_enable_binding_does_not_send_a_contract_without_endpoints(
         self, app_with_tenant_admin, mock_db_session, sample_contract_data
     ):
-        """enable_binding calls deploy_contract on online STOA gateways (CAB-Gap1)."""
+        """enable_binding keeps what an online STOA gateway serves and stores the reason."""
         mock_contract = self._create_mock_contract(sample_contract_data)
         mock_binding = self._create_mock_binding(
             sample_contract_data["id"],
@@ -364,7 +364,7 @@ class TestContractsRouter:
         mock_binding_result = MagicMock()
         mock_binding_result.scalar_one_or_none.return_value = mock_binding
 
-        mock_gw = MagicMock()
+        mock_gw = MagicMock(tenant_id=mock_contract.tenant_id, visibility=None)
         mock_gw.name = "stoa-k8s"
         mock_gw.gateway_type.value = "stoa"
         mock_gw.base_url = "http://stoa-gateway:8080"
@@ -387,9 +387,7 @@ class TestContractsRouter:
 
         mock_adapter = MagicMock()
         mock_adapter.connect = AsyncMock()
-        mock_dispatch_result = MagicMock()
-        mock_dispatch_result.success = True
-        mock_adapter.deploy_contract = AsyncMock(return_value=mock_dispatch_result)
+        mock_adapter.deploy_contract = AsyncMock()
 
         with patch("src.routers.contracts.create_adapter_with_credentials", new_callable=AsyncMock, return_value=mock_adapter):
             with TestClient(app_with_tenant_admin) as client:
@@ -399,10 +397,8 @@ class TestContractsRouter:
                 )
 
         assert response.status_code == 200
-        mock_adapter.deploy_contract.assert_called_once()
-        call_args = mock_adapter.deploy_contract.call_args[0][0]
-        assert call_args["name"] == sample_contract_data["name"]
-        assert call_args["endpoints"] == []
+        mock_adapter.deploy_contract.assert_not_called()
+        assert "no endpoint to publish" in mock_binding.generation_error
 
     def test_enable_binding_gateway_down_graceful_degradation(
         self, app_with_tenant_admin, mock_db_session, sample_contract_data
@@ -421,7 +417,7 @@ class TestContractsRouter:
         mock_binding_result = MagicMock()
         mock_binding_result.scalar_one_or_none.return_value = mock_binding
 
-        mock_gw = MagicMock()
+        mock_gw = MagicMock(tenant_id=mock_contract.tenant_id, visibility=None)
         mock_gw.name = "stoa-k8s"
         mock_gw.gateway_type.value = "stoa"
         mock_gw.base_url = "http://stoa-gateway:8080"
@@ -442,14 +438,8 @@ class TestContractsRouter:
 
         mock_db_session.execute = AsyncMock(side_effect=mock_execute)
 
-        mock_adapter = MagicMock()
-        mock_adapter.connect = AsyncMock()
-        mock_fail_result = MagicMock()
-        mock_fail_result.success = False
-        mock_fail_result.error = "connection refused"
-        mock_adapter.deploy_contract = AsyncMock(return_value=mock_fail_result)
-
-        with patch("src.routers.contracts.create_adapter_with_credentials", new_callable=AsyncMock, return_value=mock_adapter):
+        failure = ConnectionError("connection refused")
+        with patch("src.routers.contracts.create_adapter_with_credentials", new_callable=AsyncMock, side_effect=failure):
             with TestClient(app_with_tenant_admin) as client:
                 response = client.post(
                     f"/v1/tenants/acme/contracts/{sample_contract_data['id']}/bindings",

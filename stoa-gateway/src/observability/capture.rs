@@ -19,6 +19,7 @@ const SENSITIVE_HEADERS: &[&str] = &[
     "set-cookie",
     "proxy-authorization",
     "x-api-key",
+    "idempotency-key",
 ];
 
 /// Mask sensitive headers from a HeaderMap.
@@ -173,10 +174,12 @@ mod tests {
         );
         headers.insert("content-type", HeaderValue::from_static("application/json"));
         headers.insert("cookie", HeaderValue::from_static("session=abc"));
+        headers.insert("idempotency-key", HeaderValue::from_static("private-key"));
 
         let masked = mask_headers(&headers, &[]);
         assert_eq!(masked["authorization"], "[REDACTED]");
         assert_eq!(masked["cookie"], "[REDACTED]");
+        assert_eq!(masked["idempotency-key"], "[REDACTED]");
         assert_eq!(masked["content-type"], "application/json");
     }
 

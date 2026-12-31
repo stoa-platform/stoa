@@ -241,7 +241,7 @@ impl Tool for GraphQLBridgeTool {
         self.tenant_id.as_deref()
     }
 
-    async fn execute(&self, args: Value, _ctx: &ToolContext) -> Result<ToolResult, ToolError> {
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> Result<ToolResult, ToolError> {
         metrics::track_graphql_bridge_request(&self.field.name);
 
         // Build the GraphQL query
@@ -261,13 +261,13 @@ impl Tool for GraphQLBridgeTool {
         });
 
         // Send to the backend
-        let response = self
+        let request = self
             .http_client
             .post(&self.endpoint_url)
             .header("Content-Type", "application/json")
             .header("Accept", "application/json")
-            .json(&payload)
-            .send()
+            .json(&payload);
+        let response = crate::mcp::tools::send_tool_post(request, ctx.single_attempt)
             .await
             .map_err(|e| {
                 ToolError::ExecutionFailed(format!(

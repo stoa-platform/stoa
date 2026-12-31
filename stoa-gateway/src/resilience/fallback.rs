@@ -339,6 +339,7 @@ mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test-consumer".into(),
+            single_attempt: false,
             from_control_plane: false,
         }
     }

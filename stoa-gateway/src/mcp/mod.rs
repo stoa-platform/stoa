@@ -12,6 +12,7 @@
 pub mod discovery;
 pub mod elicitation;
 pub mod handlers;
+pub(crate) mod idempotency;
 pub mod lazy_discovery;
 pub mod pending_requests;
 pub mod poc;

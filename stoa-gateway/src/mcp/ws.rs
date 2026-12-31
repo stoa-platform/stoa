@@ -484,7 +484,7 @@ fn build_headers_from_token(
     for (name, value) in original {
         if is_identity_header(name.as_str()) {
             ignored += 1;
-        } else if name != header::AUTHORIZATION {
+        } else if name != header::AUTHORIZATION && name != super::idempotency::HEADER {
             headers.append(name.clone(), value.clone());
         }
     }
@@ -708,6 +708,7 @@ mod tests {
         let mut original = HeaderMap::new();
         original.append("X-Tenant-ID", "tenant-a".parse().unwrap());
         original.append("X-Tenant-ID", "tenant-b".parse().unwrap());
+        original.insert("Idempotency-Key", HeaderValue::from_static("upgrade"));
         original.insert("X-User-Id", HeaderValue::from_static("client-user"));
         original.insert("X-Request-ID", "request-1".parse().unwrap());
         original.insert(
@@ -722,6 +723,7 @@ mod tests {
             &counter,
         );
         assert!(!headers.contains_key("x-tenant-id"));
+        assert!(!headers.contains_key("idempotency-key"));
         assert!(!headers.contains_key("x-user-id"));
         assert_eq!(headers["X-Request-ID"], "request-1");
         assert_eq!(headers[header::AUTHORIZATION], "Bearer selected");

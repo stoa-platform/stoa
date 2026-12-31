@@ -116,7 +116,7 @@ impl UpstreamMcpClient {
             "id": 1
         });
 
-        let response = self.send_request(&request).await?;
+        let response = self.send_request(&request, false).await?;
 
         if let Some(result) = response.get("result") {
             if let Some(server_info) = result.get("serverInfo") {
@@ -157,7 +157,7 @@ impl UpstreamMcpClient {
             "id": 2
         });
 
-        let response = self.send_request(&request).await?;
+        let response = self.send_request(&request, false).await?;
 
         if let Some(result) = response.get("result") {
             if let Some(tools) = result.get("tools").and_then(|v| v.as_array()) {
@@ -180,6 +180,15 @@ impl UpstreamMcpClient {
 
     /// Call a tool on the upstream MCP server
     pub async fn call_tool(&self, name: &str, args: Value) -> Result<Value, UpstreamError> {
+        self.call_tool_inner(name, args, false).await
+    }
+
+    async fn call_tool_inner(
+        &self,
+        name: &str,
+        args: Value,
+        single_attempt: bool,
+    ) -> Result<Value, UpstreamError> {
         debug!(tool = %name, "Calling tool on upstream");
 
         let request = json!({
@@ -192,7 +201,7 @@ impl UpstreamMcpClient {
             "id": 3
         });
 
-        let response = self.send_request(&request).await?;
+        let response = self.send_request(&request, single_attempt).await?;
 
         if let Some(result) = response.get("result") {
             Ok(result.clone())
@@ -207,7 +216,11 @@ impl UpstreamMcpClient {
     }
 
     /// Send a JSON-RPC request to upstream
-    async fn send_request(&self, request: &Value) -> Result<Value, UpstreamError> {
+    async fn send_request(
+        &self,
+        request: &Value,
+        single_attempt: bool,
+    ) -> Result<Value, UpstreamError> {
         let url = match self.config.transport {
             TransportType::Sse => format!("{}/sse", self.config.url.trim_end_matches('/')),
             TransportType::StreamableHttp => self.config.url.clone(),
@@ -223,9 +236,7 @@ impl UpstreamMcpClient {
             req = req.header("Authorization", format!("Bearer {}", token));
         }
 
-        let response = req
-            .json(request)
-            .send()
+        let response = crate::mcp::tools::send_tool_post(req.json(request), single_attempt)
             .await
             .map_err(|e| UpstreamError::ConnectionFailed(e.without_url().to_string()))?;
 
@@ -511,7 +522,11 @@ impl Tool for FederatedTool {
         debug!(tool = %self.name, "Executing federated tool");
 
         // Call upstream MCP server
-        match self.upstream.call_tool(&self.upstream_name, args).await {
+        match self
+            .upstream
+            .call_tool_inner(&self.upstream_name, args, ctx.single_attempt)
+            .await
+        {
             Ok(result) => {
                 // Use the first text block, or the raw result as JSON
                 let text = result["content"][0]["text"].as_str().map(str::to_owned);

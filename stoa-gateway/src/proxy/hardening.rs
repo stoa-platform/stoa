@@ -186,6 +186,7 @@ where
 pub async fn with_cp_resilience_generic<T, F, Fut>(
     cb_registry: &Arc<CircuitBreakerRegistry>,
     operation_name: &str,
+    single_attempt: bool,
     operation: F,
 ) -> Result<T, String>
 where
@@ -193,7 +194,10 @@ where
     Fut: std::future::Future<Output = Result<T, String>>,
 {
     let cb = cb_registry.get_or_create(CB_KEY_CONTROL_PLANE);
-    let retry_config = cp_retry_config();
+    let mut retry_config = cp_retry_config();
+    if single_attempt {
+        retry_config.max_attempts = 1;
+    }
 
     // Check circuit breaker before attempting
     if !cb.allow_request() {

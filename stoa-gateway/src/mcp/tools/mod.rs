@@ -213,6 +213,8 @@ pub struct ToolContext {
     /// OAuth client ID (azp claim) used as consumer identifier for metrics (CAB-1782).
     /// Defaults to "unknown" for unauthenticated requests.
     pub consumer_id: String,
+    /// A held idempotency reservation forbids resending any tool step.
+    pub single_attempt: bool,
     /// True when the request originates from CP-API (X-Stoa-Source: control-plane).
     /// Prevents circular proxy: ProxyTool → CP-API → gateway → ProxyTool (infinite loop).
     pub from_control_plane: bool,
@@ -234,9 +236,27 @@ impl std::fmt::Debug for ToolContext {
             .field("skill_instructions", &self.skill_instructions)
             .field("progress_token", &self.progress_token)
             .field("consumer_id", &self.consumer_id)
+            .field("single_attempt", &self.single_attempt)
             .field("from_control_plane", &self.from_control_plane)
             .finish()
     }
+}
+
+/// Keep the supplied client (including TLS settings), but make a reserved
+/// POST body non-cloneable so reqwest cannot replay it on a 307 or 308.
+pub(crate) async fn send_tool_post(
+    request: reqwest::RequestBuilder,
+    single_attempt: bool,
+) -> reqwest::Result<reqwest::Response> {
+    if !single_attempt {
+        return request.send().await;
+    }
+    let (client, request) = request.build_split();
+    let mut request = request?;
+    if let Some(body) = request.body_mut().take() {
+        *request.body_mut() = Some(reqwest::Body::wrap(body));
+    }
+    client.execute(request).await
 }
 
 /// The Tool trait - implement this for each MCP tool
@@ -834,8 +854,7 @@ impl Tool for StoaCreateApiTool {
             req = req.header("Authorization", format!("Bearer {}", token));
         }
 
-        let resp = req
-            .send()
+        let resp = send_tool_post(req, ctx.single_attempt)
             .await
             .map_err(|_| ToolError::ExecutionFailed("CP API request failed".into()))?;
 
@@ -1449,6 +1468,7 @@ mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "agent-1".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         }
     }

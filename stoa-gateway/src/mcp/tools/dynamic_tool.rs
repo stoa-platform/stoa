@@ -874,6 +874,7 @@ pub(crate) mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test-consumer".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         };
 
@@ -936,6 +937,7 @@ pub(crate) mod tests {
             skill_instructions: Some("Always use metric units".to_string()),
             progress_token: None,
             consumer_id: "test-consumer".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         };
 
@@ -984,6 +986,7 @@ pub(crate) mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test-consumer".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         };
 
@@ -1087,6 +1090,7 @@ pub(crate) mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "c".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         };
 
@@ -1146,6 +1150,7 @@ pub(crate) mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "c".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         };
 
@@ -1327,6 +1332,7 @@ pub(crate) mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "test-consumer".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         }
     }
@@ -2080,6 +2086,7 @@ pub(crate) mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "c1".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         };
 

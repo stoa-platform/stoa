@@ -546,6 +546,7 @@ mod tests {
             skill_instructions: None,
             progress_token: None,
             consumer_id: "stoa-demo-mcp-invoker".to_string(),
+            single_attempt: false,
             from_control_plane: false,
         };
         let result = tool

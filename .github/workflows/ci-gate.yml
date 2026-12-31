@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       control-plane-api: ${{ steps.diff.outputs.control-plane-api }}
+      api-contract: ${{ steps.diff.outputs.api-contract }}
       stoa-gateway: ${{ steps.diff.outputs.stoa-gateway }}
       control-plane-ui: ${{ steps.diff.outputs.control-plane-ui }}
       portal: ${{ steps.diff.outputs.portal }}
@@ -49,6 +50,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
         run: bash .github/scripts/ci-gate-changes.sh "$BASE_SHA" "$HEAD_SHA"
+
+  api-contract:
+    needs: changes
+    if: needs.changes.outputs.api-contract == 'true'
+    uses: ./.github/workflows/api-contract-check.yml
+    permissions:
+      contents: read
 
   control-plane-api:
     needs: changes
@@ -164,6 +172,7 @@ jobs:
     needs:
       - changes
       - control-plane-api
+      - api-contract
       - stoa-gateway
       - control-plane-ui
       - portal

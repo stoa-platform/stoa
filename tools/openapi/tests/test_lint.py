@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import textwrap
 import unittest
@@ -48,7 +49,11 @@ class Pull:
         workflow = (ROOT / ".github/workflows/api-contract-check.yml").read_text(encoding="utf-8")
         body = workflow.split(f"- name: {name}\n")[1].split("\n      - ")[0].split("\n\n")[0]
         script = textwrap.dedent(body.split("run: |\n")[1])
-        env = self.env | dict(line.split("=", 1) for line in self.variables.read_text().splitlines())
+        env = (
+            self.env
+            | {"BASE_SHA": "origin/main", "HEAD_SHA": "HEAD"}
+            | dict(line.split("=", 1) for line in self.variables.read_text().splitlines())
+        )
         return subprocess.run(["bash", "-e", "-c", script], cwd=self.repo, env=env, capture_output=True, text=True)
 
 
@@ -155,6 +160,20 @@ class Lint(unittest.TestCase):
             "docs/openapi-checks.md",
         ):
             self.assertIn(label, str(exc.exception))
+
+    def test_regression_cab_3362_cli_help(self):
+        with tempfile.TemporaryDirectory() as cwd:
+            for script in ("lint", "breaking"):
+                result = subprocess.run(
+                    [sys.executable, "-m", f"tools.openapi.{script}"],
+                    cwd=cwd,
+                    env={"PATH": os.environ["PATH"], "PYTHONPATH": str(ROOT)},
+                    capture_output=True,
+                    encoding="utf-8",
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("docs/openapi-checks.md", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
 
     def test_regression_cab_3362_debt(self):
         actual = findings(json.loads(SPEC.read_bytes()))

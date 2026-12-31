@@ -39,6 +39,9 @@ check() {
 common='^\.github/workflows/ci-gate\.yml$|^\.github/actions/'
 # The control plane and the gateway both test these files (CAB-3224).
 transfer_audit='^specs/transfer-audit/(transfer-event\.schema\.json$|vectors/)'
+contract_inputs='^control-plane-api/|^apis/control-plane-api/openapi\.json$|^shared/(api-types/|package(-lock)?\.json$)|^redocly\.yaml$|^tools/openapi/'
+contract_ci='^\.github/workflows/(api-contract-check|ci-gate)\.yml$|^\.github/scripts/ci-gate-(changes|aggregate)\.sh$|^scripts/ci/tests/test_ci_gate_contract\.py$'
+check api-contract "${contract_inputs}|${contract_ci}"
 check control-plane-api "^control-plane-api/|^\.github/workflows/(control-plane-api-ci|reusable-python-ci)\.yml$|${common}|${transfer_audit}"
 check stoa-gateway "^stoa-gateway/|^\.github/workflows/(stoa-gateway-ci|reusable-rust-ci)\.yml$|${common}|${transfer_audit}"
 check control-plane-ui "^control-plane-ui/|^shared/|^\.github/workflows/(control-plane-ui-ci|reusable-node-ci)\.yml$|${common}"

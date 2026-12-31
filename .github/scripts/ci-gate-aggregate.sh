@@ -9,6 +9,7 @@ set -euo pipefail
 
 COMPONENTS=(
   control-plane-api
+  api-contract
   stoa-gateway
   control-plane-ui
   portal

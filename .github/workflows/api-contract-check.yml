@@ -1,15 +1,7 @@
 name: API Contract Check
 
 on:
-  pull_request:
-    paths:
-      - 'control-plane-api/**'
-      - 'apis/control-plane-api/openapi.json'
-      - 'shared/api-types/**'
-      - 'shared/package*.json'
-      - 'redocly.yaml'
-      - 'tools/openapi/**'
-      - '.github/workflows/api-contract-check.yml'
+  workflow_call:
 
 concurrency:
   group: api-contract-${{ github.event.pull_request.number || github.ref }}
@@ -24,9 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - id: checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -39,9 +32,14 @@ jobs:
       # First of all, before any code of the pull request. The rules that decide come
       # from main, or the pull request could relax them. A new file is not there yet.
       - name: Lint OpenAPI
+        id: governance
         env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           GIT_DIR: ${{ github.workspace }}/.git
         run: |
+          # Require a common ancestor. A PR can be behind its base. Both scripts compare against origin/main via merge-base.
+          git merge-base "$BASE_SHA" "$HEAD_SHA" >/dev/null
           rules=$(mktemp -d)
           mkdir -p "$rules/tools/openapi"
           for file in redocly.yaml tools/openapi/{lint.py,breaking.py,install-oasdiff.sh,package.json,package-lock.json}; do
@@ -50,14 +48,16 @@ jobs:
           done
           echo "OPENAPI_RULES=$rules" >> "$GITHUB_ENV"
           npm ci --prefix "$rules/tools/openapi" --ignore-scripts --no-audit --no-fund
-          cd "$rules" && python3 -I tools/openapi/lint.py HEAD
+          cd "$rules" && python3 -I tools/openapi/lint.py "$HEAD_SHA"
       - name: Check breaking changes
+        id: breaking
         env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           GIT_DIR: ${{ github.workspace }}/.git
         run: |
           cd "${OPENAPI_RULES:?}"
           bash tools/openapi/install-oasdiff.sh "$PWD"
-          PATH="$PWD:$PATH" python3 -m tools.openapi.breaking HEAD
+          PATH="$PWD:$PATH" python3 -m tools.openapi.breaking "$HEAD_SHA"
       - name: Test the OpenAPI tools
         run: |
           npm ci --prefix tools/openapi --ignore-scripts --no-audit --no-fund
@@ -74,9 +74,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - id: checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           persist-credentials: false
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:

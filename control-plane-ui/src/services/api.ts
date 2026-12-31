@@ -1327,7 +1327,10 @@ class ApiService {
     return contractsClient.update(tenantId, contractId, payload);
   }
 
-  async deleteContract(tenantId: string, contractId: string): Promise<void> {
+  async deleteContract(
+    tenantId: string,
+    contractId: string
+  ): Promise<Schemas['DeleteContractResponse'] | undefined> {
     return contractsClient.remove(tenantId, contractId);
   }
 

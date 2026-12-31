@@ -212,6 +212,7 @@ describe('UI-2 S2b domain clients', () => {
     const publishResponse = { artifact_url: 'https://example.com/uac.json' };
     const bindings = [{ protocol: 'mcp' }];
     const binding = { protocol: 'mcp' };
+    const deleteResponse = { id: 'ct-1', name: 'Payments', gateways: { 'edge-1': 'served' } };
 
     mockHttpClient.get
       .mockResolvedValueOnce({ data: list })
@@ -222,7 +223,7 @@ describe('UI-2 S2b domain clients', () => {
       .mockResolvedValueOnce({ data: publishResponse })
       .mockResolvedValueOnce({ data: binding });
     mockHttpClient.patch.mockResolvedValueOnce({ data: contract });
-    mockHttpClient.delete.mockResolvedValueOnce({}).mockResolvedValueOnce({});
+    mockHttpClient.delete.mockResolvedValueOnce({ data: deleteResponse }).mockResolvedValueOnce({});
 
     await expect(contractsClient.list('tenant-1')).resolves.toBe(list);
     await expect(contractsClient.get('tenant-1', 'ct-1')).resolves.toBe(contract);
@@ -238,7 +239,7 @@ describe('UI-2 S2b domain clients', () => {
         description: 'Updated',
       })
     ).resolves.toBe(contract);
-    await expect(contractsClient.remove('tenant-1', 'ct-1')).resolves.toBeUndefined();
+    await expect(contractsClient.remove('tenant-1', 'ct-1')).resolves.toBe(deleteResponse);
     await expect(contractsClient.listBindings('tenant-1', 'ct-1')).resolves.toBe(bindings);
     await expect(contractsClient.enableBinding('tenant-1', 'ct-1', 'mcp')).resolves.toBe(binding);
     await expect(

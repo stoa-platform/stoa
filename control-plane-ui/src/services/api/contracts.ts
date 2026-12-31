@@ -43,8 +43,15 @@ export const contractsClient = {
     return data;
   },
 
-  async remove(tenantId: string, contractId: string): Promise<void> {
-    await httpClient.delete(path('v1', 'tenants', tenantId, 'contracts', contractId));
+  /** Resolves to undefined with an older API, which answers 204 without a body. */
+  async remove(
+    tenantId: string,
+    contractId: string
+  ): Promise<Schemas['DeleteContractResponse'] | undefined> {
+    const { data } = await httpClient.delete(
+      path('v1', 'tenants', tenantId, 'contracts', contractId)
+    );
+    return data || undefined;
   },
 
   async listBindings(tenantId: string, contractId: string): Promise<ProtocolBinding[]> {

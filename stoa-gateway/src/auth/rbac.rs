@@ -375,6 +375,7 @@ mod tests {
     fn make_user(role: &str, tenant: Option<&str>, scopes: &str) -> AuthenticatedUser {
         let claims = Claims {
             acr: None,
+            auth_time: None,
             amr: None,
             sub: "user-123".to_string(),
             exp: chrono::Utc::now().timestamp() + 3600,

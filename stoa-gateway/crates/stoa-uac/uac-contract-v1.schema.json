@@ -187,6 +187,11 @@
           "type": "boolean",
           "description": "Whether a human approval step is required before invocation."
         },
+        "required_acr": {
+          "type": "string", "minLength": 1,
+          "not": { "pattern": "[^!#-\\x5B\\x5D-~]" }
+        },
+        "max_auth_age_secs": { "type": "integer", "minimum": 0, "maximum": 18446744073709551615 },
         "examples": {
           "type": "array",
           "items": { "$ref": "#/$defs/EndpointLlmExample" },

@@ -1062,6 +1062,9 @@ async fn authorize_and_execute_poc_tool(
         .tool_registry
         .get_for_tenant(requested_name, &claims.tenant_id);
     let tool = check_poc_tool_access(state, &ctx, requested_name, registered.as_deref()).await?;
+    if tool.step_up() != (None, None) {
+        return Err((-32003, "Step-up authentication required"));
+    }
     let canonical_name = tool.name();
 
     // 6. Signed role policy intersection (restrictive only) + anti-rollback + session

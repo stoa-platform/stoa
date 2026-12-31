@@ -415,6 +415,7 @@ mod tests {
     fn sample_claims(cnf: Option<CnfClaim>) -> Claims {
         Claims {
             acr: None,
+            auth_time: None,
             amr: None,
             sub: "user-123".to_string(),
             exp: Utc::now().timestamp() + 3600,

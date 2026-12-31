@@ -85,6 +85,8 @@ pub enum ToolContent {
 /// Identity used by every MCP transport. Only validated claims can populate it.
 #[derive(Clone)]
 pub(super) struct AuthContext {
+    acr: Option<String>,
+    auth_time: Option<i64>,
     pub(super) user_id: Option<String>,
     pub(super) user_email: Option<String>,
     pub(super) tenant_id: String,
@@ -99,7 +101,34 @@ pub(super) struct AuthContext {
 
 pub(crate) type AuthError = (StatusCode, &'static str);
 
+#[derive(Clone)]
+pub(super) struct StepUpRequired(pub HeaderValue);
+
 impl AuthContext {
+    fn step_up_challenge(&self, tool: &dyn Tool) -> Option<HeaderValue> {
+        const ERROR: &str = r#"Bearer error="insufficient_user_authentication""#;
+        let (acr, age) = tool.step_up();
+        if acr.is_some_and(|a| !crate::uac::schema::valid_acr(a)) {
+            return Some(HeaderValue::from_static(ERROR));
+        }
+        let fresh = age.is_none_or(|max| {
+            let now = chrono::Utc::now().timestamp();
+            self.auth_time
+                .is_some_and(|t| t <= now && now.abs_diff(t) <= max)
+        });
+        if fresh && acr.is_none_or(|a| self.acr.as_deref() == Some(a)) {
+            return None;
+        }
+        let mut header = ERROR.to_owned();
+        if let Some(acr) = acr {
+            header.push_str(&format!(r#", acr_values="{acr}""#));
+        }
+        if let Some(age) = age {
+            header.push_str(&format!(r#", max_age="{age}""#));
+        }
+        Some(HeaderValue::from_str(&header).unwrap_or_else(|_| HeaderValue::from_static(ERROR)))
+    }
+
     pub(super) fn delegation_chain(&self) -> Vec<String> {
         let accounts = self.master_account_id.iter().chain(&self.sub_account_id);
         accounts.cloned().collect()
@@ -187,6 +216,9 @@ pub(crate) async fn request_tool_context(
         .map_err(|reason| (StatusCode::UNAUTHORIZED, reason))?;
     check_tool_policy(state, tool.as_ref(), &ctx)
         .map_err(|_| (StatusCode::FORBIDDEN, "Tool call rejected"))?;
+    if auth.step_up_challenge(tool.as_ref()).is_some() {
+        return Err((StatusCode::UNAUTHORIZED, "insufficient_user_authentication"));
+    }
     Ok((ctx, tool))
 }
 
@@ -519,7 +551,11 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
             .map_err(|status| format!("'{requested}' tenant permission {}", status.as_u16()))?;
         require_admin_action(self.auth.admin_authorization, tool.required_action())
             .map_err(str::to_string)?;
-        check_tool_policy(self.state, tool, ctx)
+        check_tool_policy(self.state, tool, ctx)?;
+        if self.auth.step_up_challenge(tool).is_some() {
+            return Err("Step-up authentication required".into());
+        }
+        Ok(())
     }
 }
 
@@ -600,6 +636,8 @@ pub(super) fn auth_context_from_claims(
         .collect::<Vec<_>>();
     expand_role_scopes(&roles, &mut scopes);
     Ok(AuthContext {
+        acr: claims.acr.clone(),
+        auth_time: claims.auth_time,
         user_id: Some(claims.sub.clone()),
         user_email: claims.email.clone(),
         tenant_id: tenant.to_string(),
@@ -1730,6 +1768,15 @@ async fn mcp_tools_call_inner(
     }
     let t_policy = t_policy_start.elapsed();
     drop(_opa_span);
+
+    if let Some(challenge) = auth.step_up_challenge(tool.as_ref()) {
+        let reason = "insufficient_user_authentication";
+        let denied = decision
+            .deny("step_up_required", StatusCode::UNAUTHORIZED, reason)
+            .await?;
+        let marker = Extension(StepUpRequired(challenge.clone()));
+        return Ok((marker, [("www-authenticate", challenge)], denied).into_response());
+    }
 
     let mut approval = None;
     if tool.requires_human_approval() {

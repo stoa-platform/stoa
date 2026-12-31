@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::auth::tenant::request_mcp_http_identity;
 use crate::mcp::handlers::{
     extract_auth_context, list_permitted_tools, AuthContext, AuthError, JournalUnavailable,
-    ToolsCallRequest, DECISION_HEADER,
+    StepUpRequired, ToolsCallRequest, DECISION_HEADER,
 };
 use crate::mcp::refusals;
 use crate::mcp::resources::read_permitted_tool_resource;
@@ -378,7 +378,8 @@ async fn handle_sse_post_inner(
     // back-compat with curl / claude-code CLI callers that omit Accept.
     // HTTP errors are always JSON, like the authentication refusals.
     let has_code = |code| response.error.as_ref().is_some_and(|e| e.code == code);
-    let mut resp = if !has_code(RATE_LIMITED) && accepts_event_stream(&headers) {
+    let step_up = limits.contains_key(header::WWW_AUTHENTICATE);
+    let mut resp = if !step_up && !has_code(RATE_LIMITED) && accepts_event_stream(&headers) {
         build_sse_single_response(&response)
     } else {
         Json(&response).into_response()
@@ -389,7 +390,10 @@ async fn handle_sse_post_inner(
     if has_code(JOURNAL_UNAVAILABLE) {
         *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
     }
-    if has_code(RATE_LIMITED) {
+    if step_up {
+        *resp.status_mut() = StatusCode::UNAUTHORIZED;
+        resp.headers_mut().extend(limits);
+    } else if has_code(RATE_LIMITED) {
         *resp.status_mut() = StatusCode::TOO_MANY_REQUESTS;
         resp.headers_mut().extend(limits);
     }
@@ -1000,6 +1004,9 @@ async fn handle_tools_call(
             .await
         }
     };
+    if let Some(challenge) = response.extensions().get::<StepUpRequired>() {
+        limits.insert(header::WWW_AUTHENTICATE, challenge.0.clone());
+    }
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
         for name in RATE_LIMIT_HEADERS {
             if let Some(value) = response.headers().get(name) {

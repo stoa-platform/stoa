@@ -4002,6 +4002,7 @@ async fn regression_alias_explicit_deny_wins_and_canonical_allow_still_works() {
 
 async fn shared_tool_fixture() -> Fixture {
     let fixture = Fixture::new(|config| {
+        config.a2a_enabled = true;
         config.audit_emit_hmac_secret = Some("unit-test-key".into());
         config.cb_failure_threshold = 1;
         config.fallback_enabled = true;
@@ -4791,6 +4792,100 @@ mod human_approval {
         f
     }
 
+    async fn protected(approval: bool, posts: u64) -> Fixture {
+        use crate::uac::binders::{mcp::McpBinder, ProtocolBinder};
+        let f = shared_tool_fixture().await;
+        let registry = f.state.tool_registry.clone();
+        registry.unregister("echo_tool");
+        let mut spec = crate::uac::UacContractSpec::new("probe", "tenant-a");
+        spec.endpoints.push(serde_json::from_value(json!({
+            "path":"/probe", "methods":["POST"], "backend_url":format!("{}/probe", f.server.uri()),
+            "llm":{"summary":"Probe", "intent":"Test assurance", "tool_name":"echo_tool",
+                "side_effects":"write", "safe_for_agents":false, "examples":[{"input":{}}],
+                "requires_human_approval":approval, "required_acr":"2", "max_auth_age_secs":300}
+        })).unwrap());
+        McpBinder::new(registry).bind(&spec).await.unwrap();
+        let route = Mock::given(method("POST")).and(path("/probe"));
+        let route = route.respond_with(ResponseTemplate::new(200));
+        route.expect(posts).mount(&f.server).await;
+        f
+    }
+
+    async fn challenge(f: &Fixture, claims: Value) {
+        use crate::auth::jwt::tests::mcp_test_mint_preserving_nulls;
+        let issuer = format!("{}/realms/stoa", f.server.uri());
+        let token = mcp_test_mint_preserving_nulls(&issuer, claims);
+        let rpc = rpc_call("legacy_echo");
+        for (uri, req) in [("/mcp/tools/call", &rpc["params"]), ("/mcp", &rpc)] {
+            let (status, headers, body) = post_raw(f, uri, Some(&token), req).await;
+            assert_eq!(status, 401, "{body}");
+            assert_eq!(
+                headers["www-authenticate"],
+                r#"Bearer error="insufficient_user_authentication", acr_values="2", max_age="300""#
+            );
+            if uri == "/mcp" {
+                assert_eq!(headers["content-type"], "application/json");
+                assert_eq!(body["id"], rpc["id"]);
+                assert_denied(&body, "step-up");
+            }
+        }
+        f.server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn regression_step_up_low_acr() {
+        let f = protected(false, 0).await;
+        let t = chrono::Utc::now().timestamp();
+        challenge(&f, json!({"acr":"1","auth_time":t})).await;
+    }
+
+    #[tokio::test]
+    async fn regression_step_up_old_auth_time() {
+        let f = protected(false, 0).await;
+        let t = chrono::Utc::now().timestamp() - 301;
+        challenge(&f, json!({"acr":"2","auth_time":t})).await;
+    }
+
+    #[tokio::test]
+    async fn regression_step_up_missing_claims() {
+        let f = protected(false, 0).await;
+        challenge(&f, json!({"acr":"2"})).await;
+        challenge(&f, json!({"auth_time":chrono::Utc::now().timestamp()})).await;
+        let times = json!(["123", 1.5, null, i64::MAX, i64::MIN]);
+        for t in times.as_array().unwrap() {
+            challenge(&f, json!({"acr":"2","auth_time":t})).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_step_up_fresh_then_approve() {
+        for uri in ["/mcp/tools/call", "/mcp"] {
+            let f = protected(true, 1).await;
+            let token = f.token(json!({"acr":"2","auth_time":chrono::Utc::now().timestamp()}));
+            let accept = json!({"action":"accept","content":{"approved":true}});
+            let reply = elicit_on(&f, Some(accept), uri, token, Action::Create).await;
+            let result = reply.get("result").unwrap_or(&reply);
+            assert!(result["content"].is_array() && result["isError"] != true);
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_step_up_transport_challenge() {
+        let f = protected(true, 0).await;
+        challenge(&f, json!({})).await;
+    }
+
+    #[tokio::test]
+    async fn step_up_alternate_paths() {
+        let f = protected(false, 0).await;
+        let token = f.token(json!({}));
+        assert_eq!(tool_call(&f, &token, "primary").await, 500);
+        let (status, _) = a2a_probe_request(&f, Some(&token), "legacy_echo", false).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_denied(&f.rpc(&token, true, json!({})).await, "batch");
+        assert_denied(&ws_message(&f, &token, rpc_call("echo_tool")).await, "ws");
+    }
+
     async fn open_stream(
         router: &axum::Router,
         token: &str,
@@ -4807,7 +4902,16 @@ mod human_approval {
     }
 
     async fn elicit(f: &Fixture, result: Option<Value>) -> Value {
-        let token = f.token(json!({}));
+        elicit_on(f, result, "/mcp", f.token(json!({})), Action::Read).await
+    }
+
+    async fn elicit_on(
+        f: &Fixture,
+        result: Option<Value>,
+        uri: &str,
+        token: String,
+        action: Action,
+    ) -> Value {
         let router = crate::build_router(f.state.clone());
         let (id, mut stream) = open_stream(&router, &token).await;
         let session = id.as_str();
@@ -4822,7 +4926,11 @@ mod human_approval {
         };
         let request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call",
             "params":{"name":"legacy_echo","arguments":{"item":42}}});
-        let call = post(session, &token, "/mcp", &request);
+        let body = match uri {
+            "/mcp" => &request,
+            _ => &request["params"],
+        };
+        let call = post(session, &token, uri, body);
         let client = async {
             let prompt: Value = loop {
                 let next = tokio::time::timeout(Duration::from_secs(5), stream.next());
@@ -4836,7 +4944,7 @@ mod human_approval {
             let params = &prompt["params"];
             assert_eq!(
                 params["message"],
-                r#"Approve echo_tool (UAC Read) with arguments {"item":42}?"#
+                format!(r#"Approve echo_tool (UAC {action}) with arguments {{"item":42}}?"#)
             );
             assert!(f.state.circuit_breakers.get("tool:echo_tool").is_none());
             let Some(result) = result else {

@@ -127,6 +127,7 @@ pub(crate) fn local_dev_claims() -> Claims {
     let now = chrono::Utc::now().timestamp();
     Claims {
         acr: None,
+        auth_time: None,
         amr: None,
         sub: LOCAL_DEV_SUBJECT.to_string(),
         exp: now + 3600,

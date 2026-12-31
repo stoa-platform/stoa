@@ -130,6 +130,10 @@ def _non_empty_str(value: object) -> str | None:
     return None
 
 
+def _requires_step_up(llm: dict | None) -> bool:
+    return llm is not None and (llm.get("required_acr") is not None or llm.get("max_auth_age_secs") is not None)
+
+
 def map_uac_to_stoa_contract(contract_spec: dict) -> dict:
     """Map a UacContractSpec dict to the stoa-gateway /admin/contracts payload.
 
@@ -162,6 +166,7 @@ def map_uac_to_stoa_contract(contract_spec: dict) -> dict:
                 "operation_id": ep.get("operation_id"),
                 "input_schema": ep.get("input_schema"),
                 "output_schema": ep.get("output_schema"),
+                **({"llm": ep["llm"]} if _requires_step_up(ep.get("llm")) else {}),
             }
             for ep in contract_spec.get("endpoints", [])
         ],

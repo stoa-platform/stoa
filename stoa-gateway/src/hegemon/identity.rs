@@ -86,6 +86,7 @@ mod tests {
     ) -> Claims {
         Claims {
             acr: None,
+            auth_time: None,
             amr: None,
             sub: "service-account-worker-1".to_string(),
             exp: 9999999999,

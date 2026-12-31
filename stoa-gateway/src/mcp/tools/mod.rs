@@ -280,6 +280,11 @@ pub trait Tool: Send + Sync {
         tenant_free_upstream(self.name(), self.tenant_id())
     }
 
+    /// Required ACR and maximum authentication age in seconds, independently optional.
+    fn step_up(&self) -> (Option<&str>, Option<u64>) {
+        (None, None)
+    }
+
     fn requires_human_approval(&self) -> bool {
         false
     }

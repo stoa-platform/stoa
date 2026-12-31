@@ -105,7 +105,7 @@ def test_ac1_maintenance_and_creation_are_separate():
     assert [name for name, _, _ in actions] == ["maintain-release-pr"]
     maintenance, index, action = actions[0]
     token = "${{ secrets.RELEASE_PLEASE_TOKEN }}"
-    assert action["uses"].endswith("@551209b7dd10cb61b2fbcdce28aa097d1e689759")
+    assert action["uses"].endswith("@27f1e904f8f8f51ba798e71484ab92895a74d0dc")
     assert action["with"] == {
         "token": token,
         "config-file": "release-please-config.json",

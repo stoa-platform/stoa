@@ -32,7 +32,29 @@ def unsure(reason):
 
 
 def git(cwd, *args):
-    return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True).stdout.strip()
+    result = subprocess.run(["git", "-C", cwd, *args], capture_output=True)
+    return os.fsdecode(result.stdout).removesuffix("\n") if result.returncode == 0 else ""
+
+
+def trusted_checkout(cwd):
+    # Only the hook's own repository can authorize a checkout. -z preserves literal paths.
+    entries = git(".", "worktree", "list", "--porcelain", "-z").split("\0")
+    registered = {
+        os.path.realpath(entry.removeprefix("worktree "))
+        for entry in entries if entry.startswith("worktree ")
+    }
+    top = cwd and git(cwd, "rev-parse", "--show-toplevel")
+    if not top or "\n" in top:
+        unsure("its directory is not a literal path to an existing checkout")
+    top = os.path.realpath(top)
+    if top not in registered:
+        unsure("the checkout is not a registered worktree of this repository")
+    # A stale worktree entry may now point at an unrelated repository.
+    common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+    trusted = git(".", *common)
+    if not trusted or git(top, *common) != trusted:
+        unsure("the worktree no longer belongs to this repository")
+    return top
 
 
 def join(cwd, path):
@@ -137,12 +159,13 @@ class Scan:
             return
         if self.moved:
             unsure(f"`git {self.moved}` runs first and can change the pushed commit")
-        top = cwd and not self.redirected and git(cwd, "rev-parse", "--show-toplevel")
-        if not top:
-            unsure("its directory is not a literal path to an existing checkout")
-        for ref in self.sources(cwd, args[1:]):
-            commit = UNKNOWN not in ref and git(cwd, "rev-parse", "--verify", "-q", ref + "^{commit}")
-            if not commit or commit != git(cwd, "rev-parse", "HEAD"):
+        top = trusted_checkout(None if self.redirected else cwd)
+        head = git(top, "rev-parse", "HEAD")
+        for ref in self.sources(top, args[1:]):
+            commit = UNKNOWN not in ref and git(
+                top, "rev-parse", "--verify", "-q", "--end-of-options", ref + "^{commit}"
+            )
+            if not commit or commit != head:
                 unsure("it can push something else than the commit checked out there")
         self.pushed.add(top)
 
@@ -150,18 +173,24 @@ class Scan:
     def sources(cwd, args):
         """Return the local side of each refspec. A deletion has none: HEAD is checked."""
         names, args = [], iter(args)
+        repo_option = False
         for arg in args:
             if arg in ("-d", "--delete"):
                 return ["HEAD"]
             if arg in ("--all", "--branches", "--mirror", "--tags", ":", "+:"):
                 return [UNKNOWN]
-            if arg in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+            if arg == "--repo" or arg.startswith("--repo="):
+                repo_option = True
+                if arg == "--repo":
+                    next(args, None)
+            elif arg in ("-o", "--push-option", "--receive-pack", "--exec"):
                 next(args, None)
             elif not arg.startswith("-"):
                 names.append(arg.lstrip("+").split(":")[0] or "HEAD")
         config = git(cwd, "config", "--get-regexp", r"^push\.default$|^remote\..*\.(push|mirror)$")
         several = UNKNOWN in "".join(names) or re.search(r"^remote|matching$", config, re.M)
-        return names[1:] or [UNKNOWN if several else "HEAD"]
+        refs = names if repo_option else names[1:]
+        return refs or [UNKNOWN if several else "HEAD"]
 
 
 if __name__ == "__main__":

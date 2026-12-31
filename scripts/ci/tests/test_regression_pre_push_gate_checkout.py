@@ -52,13 +52,61 @@ def run_hook(root, command, cwd):
             "tool_input": {"command": command.replace("ROOT", str(root))}}
     proc = subprocess.run(["bash", HOOK], input=json.dumps(data), cwd=root / "main",
                           env=env, text=True, capture_output=True)
-    return proc.returncode, {Path(line).name for line in log.read_text().split()}, proc.stderr
+    return proc.returncode, {Path(line).name for line in log.read_text().splitlines()}, proc.stderr
+
+
+def test_regression_external_checkout_cannot_run_its_scanner(repo):
+    outside = repo / "outside"
+    git(repo, "clone", "-q", "-b", "clean", str(repo / "main"), str(outside))
+    (repo / "alias").symlink_to(outside, target_is_directory=True)
+    for cwd, command in [("outside", "git push"), ("main", "git -C ROOT/alias push")]:
+        result = run_hook(repo, command, cwd)
+        assert result[:2] == (2, set()) and "worktree" in result[2], result
+
+
+def test_regression_registered_path_replaced_by_another_repo(repo):
+    stale = repo / "stale"
+    git(repo / "main", "worktree", "add", "-q", "--detach", str(stale), "clean")
+    stale.rename(repo / "moved")
+    git(repo, "clone", "-q", "-b", "clean", str(repo / "main"), str(stale))
+    result = run_hook(repo, "git -C ROOT/stale push", "main")
+    assert result[:2] == (2, set()) and "worktree" in result[2], result
+
+
+def test_regression_symlink_to_registered_worktree_subdirectory(repo):
+    (repo / "linked").symlink_to(repo / "clean", target_is_directory=True)
+    result = run_hook(repo, "git -C ROOT/linked/scripts push origin HEAD", "main")
+    assert result[:2] == (0, {"clean"}), result
+
+
+def test_regression_component_check_treats_worktree_path_as_data(repo, monkeypatch):
+    tree = repo / "linked $(touch injected)"
+    git(repo / "main", "worktree", "add", "-q", "--detach", str(tree), "clean")
+    api = tree / "control-plane-api"
+    api.mkdir()
+    (api / "change.py").touch()
+    git(tree, "add", "control-plane-api")
+    git(tree, "commit", "-qm", "change")
+    tools = repo / "bin"
+    tools.mkdir()
+    for name, script in {
+        "ruff": 'printf "%s\\n" "$PWD" "$@" > "$HOME/ruff.log"',
+        "gitleaks": "cat >/dev/null",
+    }.items():
+        (tools / name).write_text(f"#!/bin/sh\n{script}\n")
+        (tools / name).chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:{os.environ['PATH']}")
+    result = run_hook(repo, f"git -C '{tree}' push origin HEAD", "main")
+    assert not (tree / "injected").exists()
+    assert result[:2] == (0, {tree.name}), result
+    assert (repo / "ruff.log").read_text().splitlines() == [str(api), "check", "src/"]
 
 
 @pytest.mark.parametrize("tree, expected", [("clean", 0), ("finding", 2)])
 @pytest.mark.parametrize("cwd, command", [
     ("TREE", "git push -u origin HEAD 2>&1 | tail -5"),
     ("TREE", "git push origin TREE:refs/heads/topic"),
+    ("TREE", "git push --repo=origin TREE:refs/heads/topic"),
     ("TREE", "GIT_TRACE=0 git push"),
     ("TREE", "git fetch origin; timeout 60 git push"),
     ("main", "git -C ROOT/TREE push"),
@@ -96,6 +144,9 @@ def test_regression_other_commands_are_not_checked(repo, command):
     ("clean", "ssh host 'cd repo && git push'"),
     ("clean", "bash <<'EOF'\ncd ../finding\ngit push\nEOF"),
     ("clean", "git push origin finding"),
+    ("clean", "git push --repo=origin finding:refs/heads/topic"),
+    ("clean", "git push --repo origin +finding:refs/heads/topic HEAD:refs/heads/other"),
+    ("clean", "git push --repo=origin HEAD:refs/heads/topic finding:refs/heads/other"),
     ("clean", "git push --all"),
     ("clean", "git commit -am wip && git push"),
     ("clean", "git push; git -C ../finding push"),

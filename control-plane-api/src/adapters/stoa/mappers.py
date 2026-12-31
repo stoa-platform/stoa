@@ -130,8 +130,15 @@ def _non_empty_str(value: object) -> str | None:
     return None
 
 
-def _requires_step_up(llm: dict | None) -> bool:
-    return llm is not None and (llm.get("required_acr") is not None or llm.get("max_auth_age_secs") is not None)
+def _requires_tool_auth(llm: dict | None) -> bool:
+    if llm is None:
+        return False
+    require_details = llm.get("require_authorization_details")
+    return (
+        llm.get("required_acr") is not None
+        or llm.get("max_auth_age_secs") is not None
+        or (require_details is not None and require_details is not False)
+    )
 
 
 def map_uac_to_stoa_contract(contract_spec: dict) -> dict:
@@ -166,7 +173,7 @@ def map_uac_to_stoa_contract(contract_spec: dict) -> dict:
                 "operation_id": ep.get("operation_id"),
                 "input_schema": ep.get("input_schema"),
                 "output_schema": ep.get("output_schema"),
-                **({"llm": ep["llm"]} if _requires_step_up(ep.get("llm")) else {}),
+                **({"llm": ep["llm"]} if _requires_tool_auth(ep.get("llm")) else {}),
             }
             for ep in contract_spec.get("endpoints", [])
         ],

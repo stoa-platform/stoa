@@ -206,6 +206,12 @@ impl Tool for ComposedTool {
                 return Err(ToolError::PermissionDenied("Step-up required".into()));
             }
 
+            if tool.requires_authorization_details() {
+                return Err(ToolError::PermissionDenied(
+                    "Authorization details required".into(),
+                ));
+            }
+
             // Resolve inputs for this step
             let step_args = if step.input_mapping.is_empty() {
                 // If no mapping, pass initial args

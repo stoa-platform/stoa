@@ -234,7 +234,9 @@ async fn handle_tool_bridge(
     headers: &HeaderMap,
     owner: &TaskOwner,
 ) -> (StatusCode, JsonRpcResponse) {
-    let (ctx, tool) = match request_tool_context(state, headers, &invocation.tool).await {
+    let access =
+        request_tool_context(state, headers, &invocation.tool, &invocation.arguments).await;
+    let (ctx, tool) = match access {
         Ok(authorized) => authorized,
         Err((status, message)) => {
             return (

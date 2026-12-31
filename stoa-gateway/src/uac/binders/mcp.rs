@@ -227,6 +227,7 @@ impl McpBinder {
                         .as_ref()
                         .is_some_and(|llm| llm.requires_human_approval),
                 )
+                .with_authorization_details(llm.is_some_and(|l| l.require_authorization_details))
                 .with_step_up(
                     llm.and_then(|l| l.required_acr.clone()),
                     llm.and_then(|l| l.max_auth_age_secs),
@@ -368,6 +369,7 @@ mod tests {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!({}),
                 expected_output_contains: None,
@@ -407,6 +409,7 @@ mod tests {
             requires_human_approval: true,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!({ "id": "pay-123" }),
                 expected_output_contains: None,
@@ -603,6 +606,7 @@ mod tests {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!({}),
                 expected_output_contains: None,
@@ -726,6 +730,7 @@ mod tests {
             requires_human_approval: false,
             required_acr: None,
             max_auth_age_secs: None,
+            require_authorization_details: false,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!({}),
                 expected_output_contains: None,

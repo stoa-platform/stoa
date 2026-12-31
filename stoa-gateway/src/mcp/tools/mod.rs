@@ -285,6 +285,10 @@ pub trait Tool: Send + Sync {
         (None, None)
     }
 
+    fn requires_authorization_details(&self) -> bool {
+        false
+    }
+
     fn requires_human_approval(&self) -> bool {
         false
     }

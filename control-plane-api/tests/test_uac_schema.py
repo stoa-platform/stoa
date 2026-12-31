@@ -95,6 +95,18 @@ class TestUacEndpointSpec:
 
         data = ep.model_dump(mode="json")
         assert "required_acr" not in data["llm"] and "max_auth_age_secs" not in data["llm"]
+        field = "require_authorization_details"
+        assert field not in data["llm"]
+        assert ep.llm.model_validate({**data["llm"], field: False}).model_dump(mode="json") == data["llm"]
+        bound = UacEndpointSpec.model_validate({**data, "llm": {**data["llm"], field: True}})
+        mapped = map_uac_to_stoa_contract({"endpoints": [bound.model_dump(mode="json")]})
+        assert mapped["endpoints"][0]["llm"] == {**data["llm"], field: True}
+        unvalidated = {**data["llm"], field: "true"}
+        assert map_uac_to_stoa_contract({"endpoints": [{"llm": unvalidated}]})["endpoints"][0]["llm"] == unvalidated
+        for value in (1, "true", None):
+            with pytest.raises(ValidationError):
+                ep.llm.model_validate({**data["llm"], field: value})
+
         data["llm"].update(required_acr="urn:test:2", max_auth_age_secs=0)
         endpoint = UacEndpointSpec.model_validate(data).model_dump(mode="json")
         assert map_uac_to_stoa_contract({"endpoints": [endpoint]})["endpoints"][0]["llm"] == data["llm"]

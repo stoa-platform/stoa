@@ -91,6 +91,7 @@ pub trait FallbackAuthorizer: Send + Sync {
         &self,
         requested: &str,
         tool: &dyn Tool,
+        arguments: &Value,
         ctx: &ToolContext,
     ) -> Result<(), String>;
 }
@@ -151,7 +152,7 @@ pub async fn execute_or_direct(
         // A fallback target never bypasses the primary call's authorization
         if let Err(reason) = caller
             .authorizer
-            .authorize(fallback_name, fallback_tool.as_ref(), ctx)
+            .authorize(fallback_name, fallback_tool.as_ref(), &arguments, ctx)
             .await
         {
             warn!(
@@ -311,6 +312,7 @@ mod tests {
             &self,
             requested: &str,
             tool: &dyn Tool,
+            _: &Value,
             _: &ToolContext,
         ) -> Result<(), String> {
             let listed = |name: &str| self.0.contains(&"*") || self.0.contains(&name);

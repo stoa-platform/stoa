@@ -35,6 +35,13 @@ fn deserialize_auth_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Optio
     Ok(serde_json::Value::deserialize(d)?.as_i64())
 }
 
+/// Preserve explicit null as malformed. Only an absent claim defaults to None.
+fn deserialize_authorization_details<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<serde_json::Value>, D::Error> {
+    serde_json::Value::deserialize(d).map(Some)
+}
+
 /// Decode a present tenant claim from a string or a singleton array.
 fn deserialize_tenant<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
@@ -84,6 +91,9 @@ pub struct Claims {
     #[serde(default, deserialize_with = "deserialize_auth_time")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_time: Option<i64>,
+    #[serde(default, deserialize_with = "deserialize_authorization_details")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub authorization_details: Option<serde_json::Value>,
     #[serde(default)]
     pub amr: Option<Vec<String>>,
 
@@ -457,6 +467,7 @@ mod tests {
         Claims {
             acr: None,
             auth_time: None,
+            authorization_details: None,
             amr: None,
             sub: "user-123".to_string(),
             exp: chrono::Utc::now().timestamp() + 3600,

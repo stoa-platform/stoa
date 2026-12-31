@@ -123,6 +123,28 @@ func TestRegressionDeleteContractReportsGateways(t *testing.T) {
 	}
 }
 
+// Gateways know a contract as tenant:name, and the name of a deleted contract
+// can no longer be looked up from its ID.
+func TestRegressionDeleteContractNamesTheContract(t *testing.T) {
+	bodies := map[string]string{
+		"/v1/tenants/acme/contracts/ct1": `{"id":"ct1","name":"payments","gateways":{"edge-1":"not_checked","edge-2":"served"}}`,
+		"/v1/tenants/acme/contracts/ct2": `{"id":"ct2","name":"","gateways":{"edge-2":"served"}}`,
+	}
+	_, stderr, err := runDeleteContractCmd(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, bodies[r.URL.Path])
+	}, "ct1", "ct2")
+	if err != nil {
+		t.Errorf("error = %v, want nil: both contracts are deleted", err)
+	}
+	want := "Warning: a contract with the same tenant and name as \"acme:payments\" (ID \"ct1\") is still served by: \"edge-2\". " +
+		"Nothing was deleted on the gateways.\n" +
+		"Warning: these gateways could not be checked and may still serve a contract with the same tenant and name as \"acme:payments\" (ID \"ct1\"): \"edge-1\"\n" +
+		"Warning: a contract with the same tenant and name as \"ct2\" is still served by: \"edge-2\". Nothing was deleted on the gateways.\n"
+	if stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+}
+
 func TestDeleteContractKeepsGoingAfterAFailure(t *testing.T) {
 	stdout, stderr, err := runDeleteContractCmd(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/tenants/acme/contracts/missing" {

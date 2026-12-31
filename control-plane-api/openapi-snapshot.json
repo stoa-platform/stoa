@@ -44875,6 +44875,7 @@
     },
     "/v1/logs/calls/{request_id}": {
       "get": {
+        "description": "Look up a request in the logs visible to the caller.",
         "operationId": "get_log_by_request_id",
         "parameters": [
           {
@@ -48535,6 +48536,7 @@
     },
     "/v1/roles": {
       "get": {
+        "description": "Return role metadata and permissions, including inherited permissions for aliases.",
         "operationId": "list_roles",
         "responses": {
           "200": {
@@ -48546,6 +48548,9 @@
               }
             },
             "description": "Successful Response"
+          },
+          "401": {
+            "description": "Missing or invalid bearer token"
           }
         },
         "security": [

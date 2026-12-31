@@ -3932,7 +3932,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get single log entry by request ID */
+        /**
+         * Get single log entry by request ID
+         * @description Look up a request in the logs visible to the caller.
+         */
         get: operations["get_log_by_request_id"];
         put?: never;
         post?: never;
@@ -5228,7 +5231,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List all roles with metadata and permissions */
+        /**
+         * List all roles with metadata and permissions
+         * @description Return role metadata and permissions, including inherited permissions for aliases.
+         */
         get: operations["list_roles"];
         put?: never;
         post?: never;
@@ -32689,6 +32695,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RolesResponse"];
                 };
+            };
+            /** @description Missing or invalid bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

@@ -44,7 +44,7 @@ from .git_executor import (
     GITHUB_READ_SEMAPHORE,
     run_sync,
 )
-from .git_provider import BranchRef, CommitRef, GitProvider, MergeRequestRef, TreeEntry
+from .git_provider import BranchRef, CommitRef, GitProvider, MergeRequestRef, TreeEntry, require_api_name
 from .uac_transformer import transform_openapi_to_uac
 
 logger = logging.getLogger(__name__)
@@ -968,7 +968,7 @@ class GitHubService(GitProvider):
         layer via the serial Contents-write semaphore.
         """
         project_id = self._catalog_project_id()
-        api_name = api_data.get("id") or api_data["name"]
+        api_name = require_api_name(api_data.get("id") or api_data["name"])
         api_path = self._get_api_path(tenant_id, api_name)
 
         await self._ensure_tenant_exists(tenant_id)
@@ -1022,6 +1022,7 @@ class GitHubService(GitProvider):
 
     async def update_api(self, tenant_id: str, api_name: str, api_data: dict) -> bool:
         """Update API configuration in GitHub."""
+        require_api_name(api_name)
         project_id = self._catalog_project_id()
         api_path = self._get_api_path(tenant_id, api_name)
         file_path = f"{api_path}/api.yaml"
@@ -1069,6 +1070,7 @@ class GitHubService(GitProvider):
 
     async def delete_api(self, tenant_id: str, api_name: str) -> bool:
         """Delete API directory from GitHub."""
+        require_api_name(api_name)
         default_ref = settings.git.default_branch
         project_id = self._catalog_project_id()
         api_path = self._get_api_path(tenant_id, api_name)

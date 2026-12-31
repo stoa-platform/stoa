@@ -2,7 +2,7 @@
 
 Orchestrates application creation/deletion via the Gateway Adapter Pattern.
 Uses AdapterRegistry to resolve the correct gateway adapter per API deployment.
-Falls back to the default webMethods adapter when no gateway deployment exists.
+A provisioned app stays bound to its original gateway across deployment changes.
 
 CAB-1121 Phase 3: Enriches app_spec with consumer/plan context and pushes
 rate-limit policies to the gateway on provision/deprovision.
@@ -10,6 +10,8 @@ rate-limit policies to the gateway on provision/deprovision.
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
 from datetime import datetime
 from typing import cast
 from uuid import UUID
@@ -20,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from ..adapters import AdapterRegistry
 from ..adapters.gateway_adapter_interface import GatewayAdapterInterface
 from ..models.plan import Plan, PlanStatus
-from ..models.subscription import ProvisioningStatus, Subscription
+from ..models.subscription import ProvisioningStatus, Subscription, SubscriptionStatus
 from ..repositories.consumer import ConsumerRepository
 from ..repositories.plan import PlanRepository
 from .credential_resolver import CredentialResolutionError
@@ -217,8 +219,6 @@ async def record_demo_result(
     """Do not restore access if revocation won the race with a slow gateway check."""
     from sqlalchemy import update
 
-    from ..models.subscription import SubscriptionStatus
-
     await db.execute(
         update(Subscription)
         .where(Subscription.id == subscription.id, Subscription.status == SubscriptionStatus.ACTIVE)
@@ -233,51 +233,55 @@ async def record_demo_result(
     await db.refresh(subscription)
 
 
-async def _resolve_adapter(db: AsyncSession, api_id: str, tenant_id: str) -> GatewayAdapterInterface | None:
-    """Resolve the gateway adapter for an API.
-
-    Looks up gateway_deployments to find which gateway the API is deployed to.
-    Returns None if no gateway deployment exists (virtual provisioning — no gateway route needed).
-    """
+@asynccontextmanager
+async def _connected(adapter: GatewayAdapterInterface) -> AsyncIterator[None]:
+    """Each attempt owns its HTTP client, including when a gateway is reused."""
     try:
-        from ..repositories.gateway_deployment import GatewayDeploymentRepository
-        from ..repositories.gateway_instance import GatewayInstanceRepository
+        await adapter.connect()
+        yield
+    finally:
+        with suppress(Exception):
+            await adapter.disconnect()
 
-        deploy_repo = GatewayDeploymentRepository(db)
-        deployment = await deploy_repo.get_primary_for_api(api_id, tenant_id)
 
-        if not deployment:
-            logger.info(
-                "No gateway deployment for API %s in tenant %s — skipping gateway provisioning",
-                api_id,
-                tenant_id,
+async def _resolve_adapter(db: AsyncSession, subscription: Subscription) -> GatewayAdapterInterface | None:
+    """Bind new applications to the selected gateway. Never guess an existing app's owner."""
+    from ..repositories.gateway_deployment import GatewayDeploymentRepository
+    from ..repositories.gateway_instance import GatewayInstanceRepository
+    from .credential_resolver import create_adapter_with_credentials
+
+    try:
+        if subscription.gateway_app_id:
+            gateway_id = subscription.provisioned_gateway_id
+            if gateway_id is None:
+                return None
+        else:
+            deployment = await GatewayDeploymentRepository(db).get_primary_for_api(
+                str(subscription.api_id), str(subscription.tenant_id)
             )
+            if not deployment:
+                return None
+            gateway_id = cast(UUID, deployment.gateway_instance_id)
+
+        gateway = await GatewayInstanceRepository(db).get_by_id(gateway_id)
+        if not gateway or gateway.tenant_id not in (None, subscription.tenant_id):
             return None
 
-        gw_repo = GatewayInstanceRepository(db)
-        gateway = await gw_repo.get_by_id(deployment.gateway_instance_id)
-
-        if not gateway:
-            logger.warning(
-                "Gateway instance %s not found for deployment %s",
-                deployment.gateway_instance_id,
-                deployment.id,
-            )
-            return None
-
-        from ..services.credential_resolver import create_adapter_with_credentials
-
-        return await create_adapter_with_credentials(
+        adapter = await create_adapter_with_credentials(
             gateway.gateway_type.value,
-            gateway.base_url,
-            gateway.auth_config,
-            source=gateway.source,
-            gateway_name=gateway.name,
+            str(gateway.base_url),
+            cast(dict, gateway.auth_config),
+            source=str(gateway.source),
+            gateway_name=str(gateway.name),
+            deployment_mode=gateway.deployment_mode,
+            topology=gateway.topology,
         )
+        subscription.provisioned_gateway_id = gateway_id
+        return cast(GatewayAdapterInterface, adapter)
     except CredentialResolutionError:
         raise
-    except Exception as e:
-        logger.error("Failed to resolve gateway adapter for API %s: %s", api_id, e)
+    except Exception as exc:
+        logger.error("Adapter resolution failed for subscription %s: %s", subscription.id, type(exc).__name__)
         return None
 
 
@@ -335,6 +339,8 @@ async def _provision_with_session(
     correlation_id: str,
 ) -> None:
     """Internal provisioning logic with a given DB session."""
+    if subscription.status != SubscriptionStatus.ACTIVE:
+        return
     subscription.provisioning_status = ProvisioningStatus.PROVISIONING
     subscription.provisioning_error = None
     await db.commit()
@@ -344,7 +350,7 @@ async def _provision_with_session(
         return
 
     try:
-        adapter = await _resolve_adapter(db, subscription.api_id, subscription.tenant_id)
+        adapter = await _resolve_adapter(db, subscription)
     except CredentialResolutionError as error:
         subscription.provisioning_status = ProvisioningStatus.FAILED
         subscription.provisioning_error = str(error)
@@ -414,19 +420,24 @@ async def _provision_with_session(
 
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            result = await adapter.provision_application(app_spec, auth_token=auth_token)
+            # Deletion locks open subscriptions before collecting app IDs.
+            # Either it observes this app, or we observe revocation and stop.
+            await db.refresh(subscription, ["status"], with_for_update=True)
+            if subscription.status != SubscriptionStatus.ACTIVE:
+                return
+            async with _connected(adapter):
+                result = await adapter.provision_application(app_spec, auth_token=auth_token)
+                if not result.success:
+                    raise RuntimeError(result.error or "Adapter returned failure")
 
-            if not result.success:
-                raise RuntimeError(result.error or "Adapter returned failure")
+                # Revocation cannot race a late policy write after the lock is released.
+                await _push_rate_limit_policy(adapter, subscription, plan, consumer, auth_token, correlation_id)
 
             subscription.provisioning_status = ProvisioningStatus.READY
             subscription.gateway_app_id = result.resource_id
             subscription.provisioned_at = datetime.utcnow()
             subscription.provisioning_error = None
             await db.commit()
-
-            # Push rate-limit policy if plan has quotas (CAB-1121 Phase 3)
-            await _push_rate_limit_policy(adapter, subscription, plan, consumer, auth_token, correlation_id)
 
             logger.info(
                 f"Provisioned gateway app {result.resource_id} for subscription "
@@ -443,6 +454,7 @@ async def _provision_with_session(
             )
 
             if attempt < MAX_RETRIES:
+                await db.commit()  # Release the row lock before backing off.
                 delay = RETRY_DELAYS[attempt - 1]
                 await asyncio.sleep(delay)
 
@@ -557,11 +569,14 @@ async def deprovision_on_revocation(
     subscription: Subscription,
     auth_token: str | None,
     correlation_id: str,
+    adapter: GatewayAdapterInterface | None = None,
 ) -> None:
     """Remove a gateway application when a subscription is revoked.
 
     Uses its own DB session to avoid idle-in-transaction locks
     when called via asyncio.create_task().
+
+    Pass the adapter if the API has no synced deployment left to find it with.
     """
     if not subscription.gateway_app_id:
         return
@@ -579,18 +594,19 @@ async def deprovision_on_revocation(
                 sub = await repo.get_by_id(subscription.id)
                 if sub is None:
                     return
-                await _deprovision_with_session(own_db, sub, auth_token, correlation_id)
+                await _deprovision_with_session(own_db, sub, auth_token, correlation_id, adapter)
                 await own_db.commit()
                 return
         except Exception as e:
             logger.warning("Own DB session failed for deprovision (%s), using shared", e)
 
-    await _deprovision_with_session(db, subscription, auth_token, correlation_id)
+    await _deprovision_with_session(db, subscription, auth_token, correlation_id, adapter)
 
 
 async def _mark_deprovisioned(db: AsyncSession, subscription: Subscription) -> None:
     subscription.provisioning_status = ProvisioningStatus.DEPROVISIONED
     subscription.gateway_app_id = None
+    subscription.provisioned_gateway_id = None
     await db.commit()
 
 
@@ -599,6 +615,7 @@ async def _deprovision_with_session(
     subscription: Subscription,
     auth_token: str | None,
     correlation_id: str,
+    adapter: GatewayAdapterInterface | None = None,
 ) -> None:
     """Internal deprovisioning logic with a given DB session."""
     if uses_demo_route(subscription):
@@ -608,10 +625,11 @@ async def _deprovision_with_session(
     subscription.provisioning_status = ProvisioningStatus.DEPROVISIONING
     await db.commit()
 
-    try:
-        adapter = await _resolve_adapter(db, subscription.api_id, subscription.tenant_id)
-    except CredentialResolutionError:
-        adapter = None
+    if adapter is None:
+        try:
+            adapter = await _resolve_adapter(db, subscription)
+        except CredentialResolutionError:
+            adapter = None
     if adapter is None:
         subscription.provisioning_status = ProvisioningStatus.DEPROVISIONING_FAILED
         subscription.provisioning_error = "Deprovision failed: no gateway adapter resolved for existing gateway_app_id"
@@ -633,10 +651,9 @@ async def _deprovision_with_session(
 
     for attempt in range(1, MAX_RETRIES + 1):
         try:
-            # Clean up rate-limit policy first (CAB-1121 Phase 3)
-            await _cleanup_rate_limit_policy(adapter, subscription, auth_token, correlation_id)
-
-            result = await adapter.deprovision_application(subscription.gateway_app_id, auth_token=auth_token)
+            async with _connected(adapter):
+                await _cleanup_rate_limit_policy(adapter, subscription, auth_token, correlation_id)
+                result = await adapter.deprovision_application(subscription.gateway_app_id, auth_token=auth_token)
 
             if not result.success:
                 raise RuntimeError(result.error or "Adapter returned failure")

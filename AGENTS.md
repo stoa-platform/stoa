@@ -57,7 +57,7 @@ See the [Control Plane API RBAC implementation](control-plane-api/src/auth/rbac.
 ## Git and merge
 
 - Commit incrementally and include the ticket ID in the [first commit](.claude/docs/git-workflow.md#2-code--micro-commits). Use the documented [branch naming](CONTRIBUTING.md#branch-naming), [Conventional Commits](CONTRIBUTING.md#commit-messages), GPG signatures and [DCO sign-off](CONTRIBUTING.md#developer-certificate-of-origin-dco).
-- Changes land through squash-merged pull requests with branch cleanup. Follow the [Git safeguards](.claude/docs/git-workflow.md#what-claude-never-does), [merge procedure](.claude/docs/git-workflow.md#6-merge) and [review requirements](CONTRIBUTING.md#ai-usage-policy), including human verification and the applicable [trailers](CONTRIBUTING.md#ai-and-human-verification-trailers).
+- Changes land through squash-merged pull requests with branch cleanup. Follow the [Git safeguards](.claude/docs/git-workflow.md#what-claude-never-does), [merge procedure](.claude/docs/git-workflow.md#6-merge) and [review requirements](CONTRIBUTING.md#review-before-merge), and use the applicable [trailers](CONTRIBUTING.md#ai-and-human-verification-trailers).
 - Never push directly to `main`. Ask before using `--force`, running `git reset --hard` or deleting another contributor's branch.
 
 ## Security

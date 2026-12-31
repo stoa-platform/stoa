@@ -128,7 +128,7 @@ class TokenExchangeRequest(BaseModel):
     model_config = ConfigDict(
         json_schema_extra={
             "example": {
-                "subject_token": "eyJhbGciOiJSUzI1NiIs...",
+                "subject_token": "token_EXAMPLE_ONLY",
                 "audience": "stoa-api",
                 "scope": "openid profile",
             }

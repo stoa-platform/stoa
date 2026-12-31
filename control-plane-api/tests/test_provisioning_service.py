@@ -40,6 +40,7 @@ def _make_subscription(
 ):
     sub = MagicMock()
     sub.id = id or uuid4()
+    sub.status = "active"
     sub.api_id = api_id
     sub.tenant_id = tenant_id
     sub.application_name = application_name
@@ -114,6 +115,9 @@ class TestResolveAdapter:
 
         gateway = MagicMock()
         gateway.gateway_type.value = "kong"
+        gateway.tenant_id = "tenant-1"
+        gateway.name = "gateway-1"
+        gateway.source = "manual"
         gateway.base_url = "https://kong.example.com"
         gateway.auth_config = {"token": "secret"}
 
@@ -134,7 +138,7 @@ class TestResolveAdapter:
                 return_value=mock_adapter,
             ) as mock_create,
         ):
-            result = await _resolve_adapter(db, "api-1", "tenant-1")
+            result = await _resolve_adapter(db, _make_subscription())
 
         assert result is mock_adapter
         mock_create.assert_awaited_once_with(
@@ -143,6 +147,8 @@ class TestResolveAdapter:
             {"token": "secret"},
             source=gateway.source,
             gateway_name=gateway.name,
+            deployment_mode=gateway.deployment_mode,
+            topology=gateway.topology,
         )
 
     async def test_no_deployment_returns_none(self):
@@ -151,7 +157,7 @@ class TestResolveAdapter:
         mock_deploy_repo.get_primary_for_api = AsyncMock(return_value=None)
 
         with patch("src.repositories.gateway_deployment.GatewayDeploymentRepository", return_value=mock_deploy_repo):
-            result = await _resolve_adapter(db, "api-1", "tenant-1")
+            result = await _resolve_adapter(db, _make_subscription())
 
         # No deployment → None (virtual provisioning)
         assert result is None
@@ -171,7 +177,7 @@ class TestResolveAdapter:
             patch("src.repositories.gateway_deployment.GatewayDeploymentRepository", return_value=mock_deploy_repo),
             patch("src.repositories.gateway_instance.GatewayInstanceRepository", return_value=mock_gw_repo),
         ):
-            result = await _resolve_adapter(db, "api-1", "tenant-1")
+            result = await _resolve_adapter(db, _make_subscription())
 
         # No gateway instance → None (virtual provisioning)
         assert result is None
@@ -183,7 +189,7 @@ class TestResolveAdapter:
             "src.repositories.gateway_deployment.GatewayDeploymentRepository",
             side_effect=RuntimeError("DB error"),
         ):
-            result = await _resolve_adapter(db, "api-1", "tenant-1")
+            result = await _resolve_adapter(db, _make_subscription())
 
         # Exception → None (virtual provisioning fallback)
         assert result is None

@@ -22,7 +22,7 @@ When the user validates a plan ("Go") or asks to implement a feature/fix, Claude
 - Push branch to origin
 - Create PR via `gh pr create`
 - Wait for CI green via `gh pr checks --watch`
-- Merge via `gh pr merge --squash --delete-branch`
+- Merge via `gh pr merge <number> --squash --delete-branch --match-head-commit <APPROVED_SHA>`, only when [Review Before Merge](../../CONTRIBUTING.md#review-before-merge) allows it
 - Verify post-merge CI/CD
 
 **NEVER ask**: "Should I create a branch?", "Should I commit?", "Should I push?", "Should I create a PR?"
@@ -31,20 +31,22 @@ When the user validates a plan ("Go") or asks to implement a feature/fix, Claude
 
 ## Ship / Show / Ask
 
-See `workflow-essentials.md` for the full 12-type decision matrix. Claude defaults to **Ship** unless the change matches **Ask** criteria. User can override: "make this an Ask PR" or "just ship it".
+> **[Review Before Merge](../../CONTRIBUTING.md#review-before-merge) takes precedence over this page.** Ship and Show describe how an agent works. They never authorize a merge on green CI alone, whatever the change type.
 
-### Ship mode (autonomous)
+See `workflow-essentials.md` for the full decision matrix. Claude defaults to **Ask** when in doubt. User can always say "make this an Ask PR". "Just ship it" does not lift the conditions above.
+
+### Ship mode (delegated merge)
 ```
-branch → code → commit → push → PR → CI green → merge → verify → cleanup
+branch → code → commit → push → PR → CI green → Review Before Merge → merge → verify → cleanup
 ```
-No human intervention. Claude handles everything end-to-end.
-Use `/fast` + `/effort low` for Ship tasks (docs, config, style, deps) — same model, faster output, lower cost.
+Claude handles everything end-to-end once every condition of Review Before Merge holds.
+Use `/fast` + `/effort low` for Ship tasks (docs, style) — same model, faster output, lower cost.
 
 ### Show mode (async review)
 ```
-branch → code → commit → push → PR → CI green → merge → notify user → cleanup
+branch → code → commit → push → PR → CI green → Review Before Merge → merge → notify user → cleanup
 ```
-Merged immediately. User reviews async. If issues found, fix in follow-up PR.
+Same conditions as Ship, and the user is told after the merge. If issues found, fix in follow-up PR.
 
 ### Ask mode (blocking review)
 ```
@@ -143,8 +145,10 @@ If CI fails: fix → commit → push. Same branch, same PR. Never create a new P
 
 Create checkpoint per `crash-recovery.md` schema, then log: `CHECKPOINT | task=<TASK> file=<CHECKPOINT_FILE>`
 
+Merge only the commit that was approved under [Review Before Merge](../../CONTRIBUTING.md#review-before-merge):
+
 ```bash
-gh pr merge <number> --squash --delete-branch
+gh pr merge <number> --squash --delete-branch --match-head-commit <APPROVED_SHA>
 ```
 - Always `--squash` — one clean commit per feature on main (Stripe/GitHub standard)
 - `--delete-branch` — auto-cleanup remote branch
@@ -160,8 +164,9 @@ After successful merge:
 - If strict branch protection blocks merge:
   ```bash
   gh api repos/stoa-platform/stoa/pulls/<number>/update-branch -X PUT -f update_method=merge
-  sleep 120  # wait for checks to re-run
-  gh pr merge <number> --squash --delete-branch
+  gh pr checks <number> --watch
+  # The update is a new commit: get the reviews again before merging.
+  gh pr merge <number> --squash --delete-branch --match-head-commit <NEW_APPROVED_SHA>
   ```
 
 ### 7. Verify CD (post-merge — MANDATORY for code changes)

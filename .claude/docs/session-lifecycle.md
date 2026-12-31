@@ -52,7 +52,7 @@ Phase-aware task selection. See `phase-ownership.md` for full protocol.
 
 | Task Mode | Effort | When |
 |-----------|--------|------|
-| **Ship** (docs, config, style, deps) | `low` | `/effort low` + `/fast` |
+| **Ship** (factual doc fixes, style) | `low` | `/effort low` + `/fast` |
 | **Show** (refactor, tests, bug fix) | `medium` | Default |
 | **Ask** (features, security, MEGAs) | `high` | `/effort high` |
 
@@ -87,7 +87,7 @@ Follow the appropriate pattern from `ai-factory.md` (Pattern 3/5/7 for features,
 2. **Choose** one → "Plan in 5 steps max, don't code"
 3. **Validate** → user says "Go"
 4. **Execute**: branch → code → micro-commits → quality gate → push → PR → CI → merge → verify
-5. **Ship/Show**: full lifecycle, no questions. **Ask**: stop after PR creation.
+5. **Ship/Show**: merge only as [Review Before Merge](../../CONTRIBUTING.md#review-before-merge) allows. **Ask**: stop after PR creation.
 
 ### Review (Important Decisions)
 

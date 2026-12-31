@@ -5,7 +5,7 @@
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -173,4 +173,50 @@ async def test_regression_cab3319_stale_generation_is_not_an_implicit_source(sce
     deployment = await scenario.publish(scenario.dev)
     deployment.desired_generation += 1
     assert (await scenario.promote()).status_code == 404
+    await scenario.assert_no_promotion()
+
+
+@pytest.mark.parametrize(
+    ("action", "field"),
+    [
+        ("deployments", "gateway_instance_id"),
+        ("publications", "gateway_instance_id"),
+        ("promotions", "source_gateway_instance_id"),
+        ("promotions", "target_gateway_instance_id"),
+    ],
+)
+async def test_regression_cab3319_explicit_hidden_gateway_looks_unknown(
+    scenario: Scenario, action: str, field: str
+) -> None:
+    await scenario.publish(scenario.dev)
+    gateway = scenario.staging if field == "target_gateway_instance_id" else scenario.dev
+    gateway.visibility = {"tenant_ids": ["other"]}
+    await scenario.db.commit()
+    data = {"environment": "dev"}
+    if action == "promotions":
+        data = {"source_environment": "dev", "target_environment": "staging"}
+
+    url = f"/v1/tenants/acme/apis/payments-api/lifecycle/{action}"
+    missing_id, hidden_id = str(uuid4()), str(gateway.id)
+    missing = await scenario.client.post(url, json={**data, field: missing_id})
+    hidden = await scenario.client.post(url, json={**data, field: hidden_id})
+    assert missing.status_code == hidden.status_code == 404
+    assert hidden.text == missing.text.replace(missing_id, hidden_id)
+    await scenario.assert_no_promotion()
+
+
+async def test_regression_cab3319_explicit_visible_source_is_accepted(scenario: Scenario) -> None:
+    scenario.dev.visibility = {"tenant_ids": ["acme"]}
+    await scenario.publish(scenario.dev)
+    assert (await scenario.promote(scenario.dev.id)).status_code == 200
+
+
+@pytest.mark.parametrize("offset", [-1, 1])
+async def test_regression_cab3319_explicit_source_requires_current_generation(scenario: Scenario, offset: int) -> None:
+    deployment = await scenario.publish(scenario.dev)
+    deployment.synced_generation = deployment.desired_generation + offset
+    response = await scenario.promote(scenario.dev.id)
+    assert response.status_code == 409
+    assert scenario.audit.events[-1]["status_code"] == 409
+    assert scenario.audit.events[-1]["details"]["promotion"]["code"] == "source_deployment_stale"
     await scenario.assert_no_promotion()

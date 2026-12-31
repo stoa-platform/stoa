@@ -1,0 +1,121 @@
+/ get
+/health/live get
+/health/ready get
+/health/startup get
+/tenants/{tenant_id}/webhooks get post
+/tenants/{tenant_id}/webhooks/events get
+/tenants/{tenant_id}/webhooks/{webhook_id} delete get patch
+/tenants/{tenant_id}/webhooks/{webhook_id}/deliveries get
+/tenants/{tenant_id}/webhooks/{webhook_id}/deliveries/{delivery_id}/retry post
+/tenants/{tenant_id}/webhooks/{webhook_id}/test post
+/v1/admin/mcp/servers get post
+/v1/admin/mcp/servers/{server_id} delete
+/v1/admin/mcp/servers/{server_id}/status patch
+/v1/admin/mcp/servers/{server_id}/tools post
+/v1/admin/mcp/subscriptions/pending get
+/v1/admin/mcp/subscriptions/stats get
+/v1/admin/mcp/subscriptions/tenant/{tenant_id} get
+/v1/admin/mcp/subscriptions/{subscription_id}/approve post
+/v1/admin/mcp/subscriptions/{subscription_id}/reactivate post
+/v1/admin/mcp/subscriptions/{subscription_id}/revoke post
+/v1/admin/mcp/subscriptions/{subscription_id}/suspend post
+/v1/certificates/health get
+/v1/certificates/upload post
+/v1/certificates/validate post
+/v1/dashboard/activity get
+/v1/dashboard/stats get
+/v1/events/deployment-result post
+/v1/events/history/{tenant_id} get
+/v1/events/stream/global get
+/v1/events/stream/{tenant_id} get
+/v1/gateway/apis get post
+/v1/gateway/apis/{api_id} delete get
+/v1/gateway/apis/{api_id}/activate put
+/v1/gateway/apis/{api_id}/deactivate put
+/v1/gateway/applications get
+/v1/gateway/configure-oidc post
+/v1/gateway/health get
+/v1/gateway/scopes get
+/v1/mcp/gitops/status get
+/v1/mcp/gitops/sync post
+/v1/mcp/gitops/sync/server/{tenant_id}/{server_name} post
+/v1/mcp/gitops/sync/tenant/{tenant_id} post
+/v1/mcp/servers get
+/v1/mcp/servers/{server_id} get
+/v1/mcp/subscriptions get post
+/v1/mcp/subscriptions/{subscription_id} delete get
+/v1/mcp/subscriptions/{subscription_id}/rotate-key post
+/v1/mcp/tools get
+/v1/mcp/tools/categories get
+/v1/mcp/tools/tags get
+/v1/mcp/tools/{tool_name} get
+/v1/mcp/tools/{tool_name}/invoke post
+/v1/mcp/tools/{tool_name}/schema get
+/v1/monitoring/transactions get
+/v1/monitoring/transactions/stats get
+/v1/monitoring/transactions/{transaction_id} get
+/v1/platform/components get
+/v1/platform/components/{name} get
+/v1/platform/components/{name}/diff get
+/v1/platform/components/{name}/sync post
+/v1/platform/events get
+/v1/platform/status get
+/v1/portal/api-categories get
+/v1/portal/api-tags get
+/v1/portal/apis get
+/v1/portal/apis/{api_id} get
+/v1/portal/mcp-categories get
+/v1/portal/mcp-servers get
+/v1/portal/plans/{tenant_id} get
+/v1/search/search/analytics get
+/v1/search/search/tools get
+/v1/search/search/tools/facets get
+/v1/search/search/tools/suggest get
+/v1/service-accounts get post
+/v1/service-accounts/{account_id} delete
+/v1/service-accounts/{account_id}/regenerate-secret post
+/v1/snapshots get
+/v1/snapshots/stats/summary get
+/v1/snapshots/{snapshot_id} delete get
+/v1/snapshots/{snapshot_id}/replay post
+/v1/subscriptions post
+/v1/subscriptions/my get
+/v1/subscriptions/tenant/{tenant_id} get
+/v1/subscriptions/tenant/{tenant_id}/pending get
+/v1/subscriptions/validate-key post
+/v1/subscriptions/{subscription_id} delete get
+/v1/subscriptions/{subscription_id}/approve post
+/v1/subscriptions/{subscription_id}/reactivate post
+/v1/subscriptions/{subscription_id}/revoke post
+/v1/subscriptions/{subscription_id}/rotate-key post
+/v1/subscriptions/{subscription_id}/rotation-info get
+/v1/subscriptions/{subscription_id}/suspend post
+/v1/tenants get post
+/v1/tenants/{tenant_id} delete get put
+/v1/tenants/{tenant_id}/apis get post
+/v1/tenants/{tenant_id}/apis/{api_id} delete get put
+/v1/tenants/{tenant_id}/applications get post
+/v1/tenants/{tenant_id}/applications/{app_id} delete get put
+/v1/tenants/{tenant_id}/applications/{app_id}/regenerate-secret post
+/v1/tenants/{tenant_id}/applications/{app_id}/subscribe/{api_id} delete post
+/v1/tenants/{tenant_id}/deployments get post
+/v1/tenants/{tenant_id}/deployments/environments/{environment}/status get
+/v1/tenants/{tenant_id}/deployments/{deployment_id} get
+/v1/tenants/{tenant_id}/deployments/{deployment_id}/logs get
+/v1/tenants/{tenant_id}/deployments/{deployment_id}/rollback post
+/v1/tenants/{tenant_id}/git/branches get post
+/v1/tenants/{tenant_id}/git/commits get
+/v1/tenants/{tenant_id}/git/files/{file_path} delete get post
+/v1/tenants/{tenant_id}/git/merge-requests get post
+/v1/tenants/{tenant_id}/git/merge-requests/{mr_iid}/merge post
+/v1/tenants/{tenant_id}/git/tree get
+/v1/traces get
+/v1/traces/live get
+/v1/traces/stats get
+/v1/traces/{trace_id} get
+/v1/traces/{trace_id}/timeline get
+/v1/usage/me get
+/v1/usage/me/calls get
+/v1/usage/me/subscriptions get
+/webhooks/gitlab post
+/webhooks/gitlab/health get

@@ -1,6 +1,6 @@
 {
   "name": "stoa-portal",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
@@ -21,13 +21,13 @@
     "i18n:check:strict": "node scripts/i18n-check.mjs --fail-on-missing"
   },
   "dependencies": {
-    "@tanstack/react-query": "^5.108.7",
-    "ajv": "^8.20.0",
+    "@tanstack/react-query": "^5.109.0",
+    "ajv": "^8.21.0",
     "ajv-formats": "^3.0.1",
-    "axios": "^1.22.0",
+    "axios": "^1.23.0",
     "clsx": "^2.1.0",
     "i18next": "^26.7.2",
-    "lucide-react": "^1.92.0",
+    "lucide-react": "^1.96.0",
     "oidc-client-ts": "^3.5.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
@@ -35,7 +35,7 @@
     "react-is": "^19.3.1",
     "react-markdown": "^10.1.0",
     "react-oidc-context": "^3.3.1",
-    "react-router-dom": "^7.18.7",
+    "react-router-dom": "^7.18.8",
     "recharts": "^3.11.3",
     "tailwind-merge": "^3.7.3",
     "web-vitals": "^5.3.0"
@@ -47,8 +47,8 @@
     "@testing-library/user-event": "^14.6.15",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "@typescript-eslint/eslint-plugin": "^8.76.0",
-    "@typescript-eslint/parser": "^8.76.0",
+    "@typescript-eslint/eslint-plugin": "^8.77.0",
+    "@typescript-eslint/parser": "^8.77.0",
     "@vitejs/plugin-react": "^4.2.1",
     "@vitest/coverage-v8": "^4.1.12",
     "autoprefixer": "^10.7.1",
@@ -67,7 +67,9 @@
     "vitest": "^4.1.12"
   },
   "overrides": {
-    "glob": "14.0.9",
+    "file-entry-cache@6": {
+      "flat-cache": "^4.0.1"
+    },
     "minimatch@^9.0.0": "9.0.7",
     "follow-redirects": "1.16.2",
     "undici": "7.30.1",

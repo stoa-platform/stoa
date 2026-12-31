@@ -16,7 +16,7 @@ from ..auth.dependencies import User, get_current_user
 from ..config import settings
 from ..database import get_db as get_async_db
 from ..services.git_provider import GitProvider, get_git_provider
-from ..services.mcp_sync_service import MCPSyncService
+from ..services.mcp_sync_service import DeclarationError, MCPSyncService
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/mcp/gitops", tags=["MCP GitOps"])
@@ -229,6 +229,9 @@ async def trigger_server_sync(
                 message=f"Server {server_name} not found in git",
                 errors=[f"Server {server_name} not found"],
             )
+
+    except DeclarationError as e:
+        return SyncResponse(success=False, message=f"Server {server_name} not synced", errors=[str(e)])
 
     except Exception:
         logger.exception("Server sync failed")

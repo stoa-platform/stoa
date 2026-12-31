@@ -1,4 +1,5 @@
 """Pydantic schemas for webhook endpoints (CAB-315)"""
+
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
@@ -10,6 +11,7 @@ from .http_url import required_http_url
 
 class WebhookEventTypeEnum(StrEnum):
     """Supported webhook event types"""
+
     SUBSCRIPTION_CREATED = "subscription.created"
     SUBSCRIPTION_APPROVED = "subscription.approved"
     SUBSCRIPTION_REVOKED = "subscription.revoked"
@@ -20,6 +22,7 @@ class WebhookEventTypeEnum(StrEnum):
 
 class WebhookDeliveryStatusEnum(StrEnum):
     """Webhook delivery status"""
+
     PENDING = "pending"
     SUCCESS = "success"
     FAILED = "failed"
@@ -28,25 +31,17 @@ class WebhookDeliveryStatusEnum(StrEnum):
 
 # ============ Webhook Configuration Schemas ============
 
+
 class WebhookCreate(BaseModel):
     """Schema for creating a new webhook"""
+
     name: str = Field(..., min_length=1, max_length=255, description="Human-readable name for this webhook")
     url: str = Field(..., min_length=1, max_length=2048, description="URL to send webhook events to")
-    events: list[str] = Field(
-        ...,
-        min_length=1,
-        description="List of events to subscribe to, or ['*'] for all events"
-    )
+    events: list[str] = Field(..., min_length=1, description="List of events to subscribe to, or ['*'] for all events")
     secret: str | None = Field(
-        None,
-        min_length=16,
-        max_length=512,
-        description="Secret for HMAC signature verification (min 16 chars)"
+        None, min_length=16, max_length=512, description="Secret for HMAC signature verification (min 16 chars)"
     )
-    headers: dict | None = Field(
-        None,
-        description="Custom headers to include in webhook requests"
-    )
+    headers: dict | None = Field(None, description="Custom headers to include in webhook requests")
 
     _check_url = field_validator("url")(required_http_url)
 
@@ -56,8 +51,8 @@ class WebhookCreate(BaseModel):
                 "name": "Slack Notifications",
                 "url": "https://hooks.slack.com/services/xxx/yyy/zzz",
                 "events": ["subscription.created", "subscription.approved"],
-                "secret": "my-super-secret-key-min16chars",
-                "headers": {"X-Custom-Header": "custom-value"}
+                "secret": "webhook_EXAMPLE_ONLY",
+                "headers": {"X-Custom-Header": "custom-value"},
             }
         }
     )
@@ -65,6 +60,7 @@ class WebhookCreate(BaseModel):
 
 class WebhookUpdate(BaseModel):
     """Schema for updating a webhook"""
+
     name: str | None = Field(None, min_length=1, max_length=255)
     url: str | None = Field(None, min_length=1, max_length=2048)
     events: list[str] | None = Field(None, min_length=1)
@@ -75,18 +71,13 @@ class WebhookUpdate(BaseModel):
     _check_url = field_validator("url")(required_http_url)
 
     model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "name": "Updated Slack Notifications",
-                "events": ["*"],
-                "enabled": True
-            }
-        }
+        json_schema_extra={"example": {"name": "Updated Slack Notifications", "events": ["*"], "enabled": True}}
     )
 
 
 class WebhookResponse(BaseModel):
     """Schema for webhook response"""
+
     id: UUID
     tenant_id: str
     name: str
@@ -104,14 +95,17 @@ class WebhookResponse(BaseModel):
 
 class WebhookListResponse(BaseModel):
     """Schema for webhook list response"""
+
     items: list[WebhookResponse]
     total: int
 
 
 # ============ Webhook Delivery Schemas ============
 
+
 class WebhookDeliveryResponse(BaseModel):
     """Schema for webhook delivery response"""
+
     id: UUID
     webhook_id: UUID
     subscription_id: UUID | None
@@ -133,44 +127,40 @@ class WebhookDeliveryResponse(BaseModel):
 
 class WebhookDeliveryListResponse(BaseModel):
     """Schema for delivery history response"""
+
     items: list[WebhookDeliveryResponse]
     total: int
 
 
 # ============ Test Webhook Schema ============
 
+
 class WebhookTestRequest(BaseModel):
     """Schema for testing a webhook"""
-    event_type: str = Field(
-        default="subscription.created",
-        description="Event type to simulate"
-    )
 
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "event_type": "subscription.created"
-            }
-        }
-    )
+    event_type: str = Field(default="subscription.created", description="Event type to simulate")
+
+    model_config = ConfigDict(json_schema_extra={"example": {"event_type": "subscription.created"}})
 
 
 class WebhookTestResponse(BaseModel):
     """Schema for webhook test response"""
+
     success: bool
     status_code: int | None
     response_body: str | None
     error: str | None
     signature_header: str | None = Field(
-        None,
-        description="The X-Webhook-Signature header that was sent (if secret configured)"
+        None, description="The X-Webhook-Signature header that was sent (if secret configured)"
     )
 
 
 # ============ Event Types Info ============
 
+
 class EventTypeInfo(BaseModel):
     """Information about a webhook event type"""
+
     event: str
     description: str
     payload_example: dict
@@ -178,4 +168,5 @@ class EventTypeInfo(BaseModel):
 
 class EventTypesResponse(BaseModel):
     """Schema for listing available event types"""
+
     events: list[EventTypeInfo]

@@ -6,10 +6,14 @@ Uses Kubernetes authentication in cluster, token auth for development.
 Required credential reads and seal checks must succeed before callers proceed.
 """
 
+import asyncio
 import logging
 import os
+from collections.abc import Callable, Coroutine
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar, copy_context
-from typing import Any, cast
+from functools import partial, wraps
+from typing import Any, Concatenate, ParamSpec, TypeVar, cast
 
 import hvac
 from hvac.exceptions import InvalidPath, VaultError
@@ -17,6 +21,10 @@ from hvac.exceptions import InvalidPath, VaultError
 from src.config import settings
 
 logger = logging.getLogger(__name__)
+KUBERNETES_JWT_PATH = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+MAX_VAULT_THREADS = 8  # Below the 10 connections that a requests session keeps open.
+P = ParamSpec("P")
+T = TypeVar("T")
 _vault_request: ContextVar[bool] = ContextVar("vault_request", default=False)
 for _name in ("connectionpool", "connection", "poolmanager", "util.retry"):  # These loggers emit request paths.
     logging.getLogger(f"urllib3.{_name}").addFilter(lambda _record: not _vault_request.get())
@@ -40,11 +48,32 @@ class VaultSealedException(VaultError):
         super().__init__("Vault is sealed — credentials unavailable. Check auto-unseal or unseal manually.")
 
 
+def _off_event_loop(
+    method: Callable[Concatenate["VaultClient", P], T],
+) -> Callable[Concatenate["VaultClient", P], Coroutine[Any, Any, T]]:
+    """Make a blocking VaultClient method awaitable: it runs in one of the client's own threads.
+
+    hvac is synchronous, so a direct call stops the event loop until Vault answers or the timeout ends.
+    A silent Vault would fill the default pool of asyncio.to_thread, which also resolves host names.
+    When the caller is cancelled, a call that has started still runs to its end in its thread.
+    """
+
+    @wraps(method)
+    async def wrapper(self: "VaultClient", *args: P.args, **kwargs: P.kwargs) -> T:
+        call = partial(copy_context().run, method, self, *args, **kwargs)
+        return await asyncio.get_running_loop().run_in_executor(self._threads, call)
+
+    return wrapper
+
+
 class VaultClient:
     """HashiCorp Vault client for external MCP server credentials.
 
     Stores credentials at: secret/data/external-mcp-servers/{server_id}
     Required seal-status checks fail closed when Vault is unavailable.
+
+    Threads share one hvac client without a lock: once logged in, it does not change, and its requests
+    session only changes its cookie jar, which has its own lock. A lock here would add up the timeouts.
     """
 
     def __init__(
@@ -64,6 +93,7 @@ class VaultClient:
         self._vault_token = vault_token
         self._kubernetes_role = kubernetes_role
         self._available: bool | None = None  # Cached availability after first check
+        self._threads = ThreadPoolExecutor(MAX_VAULT_THREADS, thread_name_prefix="vault")
 
     @property
     def is_available(self) -> bool:
@@ -80,34 +110,38 @@ class VaultClient:
         if not self.enabled:
             raise VaultUnavailableError("Vault is disabled via VAULT_ENABLED=false")
 
-        if self._client is not None and self._client.is_authenticated():
-            return self._client
+        client = self._client
+        if client is not None and client.is_authenticated():
+            return client
 
-        self._client = hvac.Client(url=self.vault_addr, adapter=_PrivateAdapter, timeout=self.timeout)
+        # Kept local until it is logged in, so that no other thread can use or replace it before.
+        # Threads may log in at the same time. Each one uses its own client, and the last one is kept.
+        client = hvac.Client(url=self.vault_addr, adapter=_PrivateAdapter, timeout=self.timeout)
 
         # Try Kubernetes auth first (in-cluster)
         if self._kubernetes_role:
             try:
-                jwt_path = "/var/run/secrets/kubernetes.io/serviceaccount/token"
-                if os.path.exists(jwt_path):
-                    with open(jwt_path) as f:
+                if os.path.exists(KUBERNETES_JWT_PATH):
+                    with open(KUBERNETES_JWT_PATH) as f:
                         jwt_token = f.read()
 
-                    self._client.auth.kubernetes.login(
+                    client.auth.kubernetes.login(
                         role=self._kubernetes_role,
                         jwt=jwt_token,
                     )
                     logger.info("Authenticated with Vault using Kubernetes auth")
-                    return self._client
+                    self._client = client
+                    return client
             except Exception:
                 logger.warning("Kubernetes auth failed, falling back to token")
 
         # Fall back to token auth (development)
         if self._vault_token:
-            self._client.token = self._vault_token
-            if self._client.is_authenticated():
+            client.token = self._vault_token
+            if client.is_authenticated():
                 logger.info("Authenticated with Vault using token auth")
-                return self._client
+                self._client = client
+                return client
 
         raise VaultError("Failed to authenticate with Vault")
 
@@ -125,7 +159,8 @@ class VaultClient:
             logger.warning("Could not verify Vault seal status; refusing credential operation")
             raise VaultUnavailableError("Secret store is unavailable") from None
 
-    async def store_credential(
+    @_off_event_loop
+    def store_credential(
         self,
         server_id: str,
         credentials: dict[str, Any],
@@ -163,7 +198,8 @@ class VaultClient:
             )
             raise
 
-    async def retrieve_credential(self, server_id: str) -> dict[str, Any] | None:
+    @_off_event_loop
+    def retrieve_credential(self, server_id: str) -> dict[str, Any] | None:
         """Retrieve credentials for an external MCP server.
 
         Returns credentials dict if found, None if not found or Vault unavailable.
@@ -205,7 +241,8 @@ class VaultClient:
             )
             raise
 
-    async def read_secret(self, path: str) -> dict[str, Any] | None:
+    @_off_event_loop
+    def read_secret(self, path: str) -> dict[str, Any] | None:
         """Read a secret from any KV v2 path.
 
         Returns the secret data dict if found, None if not found or Vault unavailable.
@@ -238,7 +275,8 @@ class VaultClient:
             logger.error("Failed to read secret from Vault")
             return None
 
-    async def delete_credential(self, server_id: str) -> bool:
+    @_off_event_loop
+    def delete_credential(self, server_id: str) -> bool:
         """Delete credentials for an external MCP server.
 
         Returns True if deleted, False if not found or Vault unavailable.

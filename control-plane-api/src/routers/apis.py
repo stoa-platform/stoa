@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,10 +25,11 @@ from ..models.catalog import APICatalog
 from ..repositories.catalog import CatalogRepository
 from ..repositories.tenant import TenantRepository
 from ..schemas.pagination import PaginatedResponse
-from ..services import git_service
+from ..services import api_deletion_service, git_service
 from ..services.api_lifecycle.portal_tags import find_legacy_portal_publication_tags
 from ..services.api_runtime_summary import load_api_runtime_deployment_summaries
 from ..services.catalog_git_client.github_contents import GitHubContentsCatalogClient
+from ..services.gateway_deployment_service import RemovalUnavailable
 from ..services.gitops_writer import (
     ApiCreatePayload,
     GitOpsConflictError,
@@ -794,6 +795,7 @@ async def update_api(
 async def delete_api(
     tenant_id: str,
     api_id: str,
+    request: Request,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
@@ -804,9 +806,9 @@ async def delete_api(
         if not api:
             raise HTTPException(status_code=404, detail="API not found")
 
-        # Soft delete
-        api.deleted_at = datetime.now(UTC)
-        await db.commit()
+        scheme, _, token = request.headers.get("authorization", "").partition(" ")
+        auth_token = token if scheme.lower() == "bearer" else None
+        revoked = await api_deletion_service.delete_api(db, api, actor_id=user.id, auth_token=auth_token)
 
         # Emit Kafka event
         await kafka_service.emit_api_deleted(
@@ -822,13 +824,16 @@ async def delete_api(
             resource_type="api",
             resource_id=api_id,
             user_id=user.id,
-            details={"name": api.api_id},
+            details={"name": api.api_id, "subscriptions_revoked": revoked},
         )
 
         logger.info(f"Deleted API {api_id} for tenant {tenant_id} by {user.username}")
 
         return {"message": "API deleted", "id": api_id}
 
+    except RemovalUnavailable as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     except HTTPException:
         raise
     except Exception as e:

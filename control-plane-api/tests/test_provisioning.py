@@ -367,11 +367,11 @@ class TestResolveAdapter:
 
         with (
             patch(
-                "src.services.provisioning_service.GatewayDeploymentRepository",
+                "src.repositories.gateway_deployment.GatewayDeploymentRepository",
                 create=True,
             ) as MockDeployRepo,
             patch(
-                "src.services.provisioning_service.GatewayInstanceRepository",
+                "src.repositories.gateway_instance.GatewayInstanceRepository",
                 create=True,
             ),
         ):
@@ -380,7 +380,7 @@ class TestResolveAdapter:
 
             from src.services.provisioning_service import _resolve_adapter
 
-            adapter = await _resolve_adapter(db, "api-123", "acme")
+            adapter = await _resolve_adapter(db, _make_subscription(api_id="api-123"))
             assert adapter is None
 
     @pytest.mark.asyncio
@@ -389,7 +389,7 @@ class TestResolveAdapter:
         db = AsyncMock()
 
         with patch(
-            "src.services.provisioning_service.GatewayDeploymentRepository",
+            "src.repositories.gateway_deployment.GatewayDeploymentRepository",
             create=True,
         ) as MockDeployRepo:
             mock_deploy_repo = MockDeployRepo.return_value
@@ -397,7 +397,7 @@ class TestResolveAdapter:
 
             from src.services.provisioning_service import _resolve_adapter
 
-            adapter = await _resolve_adapter(db, "api-123", "acme")
+            adapter = await _resolve_adapter(db, _make_subscription(api_id="api-123"))
             assert adapter is None
 
 

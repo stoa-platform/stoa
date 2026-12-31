@@ -342,6 +342,38 @@ Successful response shape:
 }
 ```
 
+## Delete an API
+
+`DELETE /v1/tenants/{tenant_id}/apis/{api_id}` deletes the API with everything
+that depends on it, lifecycle-managed or not. In one transaction, it:
+
+- marks the catalog row as deleted;
+- takes the API off every gateway. A deployment stays in `deleting` when its
+  gateway still has to remove the route, and the row goes away once the gateway
+  confirms it. Otherwise, the row is deleted at once;
+- revokes the `pending`, `active` and `suspended` subscriptions, with the reason
+  `API deleted`.
+
+Creation, approval and reactivation lock the same catalog row as deletion.
+A writer that finds a deleted API cannot grant access. Provisioning stores
+the gateway UUID with each application ID. If an existing application has no
+verified gateway binding, deletion returns HTTP 409. For applications created
+before migration `115_subscription_gateway`, verify the original gateway and
+record its UUID in `subscriptions.provisioned_gateway_id` before retrying.
+The current primary gateway may have changed.
+
+If one of these steps fails, nothing changes. After the commit, the control plane
+sends the same notifications as when a subscription is revoked, and removes the
+gateway applications. The STOA gateway stops serving the API at its next poll of
+the route table. Kong and Envoy agents reconcile removal requests when polling.
+
+Deletion returns HTTP 409 and rolls back if any gateway lacks a supported
+removal path. This includes webMethods agents in `legacy`, `dual` and
+`sse_only` mode. The agent does not process removal requests over SSE.
+Direct push deployments require a gateway resource ID and an enabled sync
+engine. Verify route removal on the affected gateway before retiring its
+deployment and retrying deletion.
+
 ## Legacy Deployment Hardening
 
 The lifecycle path is the only write path for lifecycle-managed APIs. A catalog
@@ -355,8 +387,9 @@ APIs:
   `Deployment` rows.
 - `GatewayDeploymentService.deploy_api()` refuses direct/admin deploys and does
   not reset an unchanged existing `GatewayDeployment` to `pending`.
-- `GatewayDeploymentService.undeploy()` and `force_sync()` refuse lifecycle
-  deployments.
+- `DELETE /v1/admin/deployments/{id}` and `POST /v1/admin/deployments/{id}/sync`
+  return `409` for a deployment of a live lifecycle API and name the endpoint to
+  use instead. A deployment that a deleted API left behind can still be removed.
 - `DeploymentOrchestrationService.deploy_api_to_env()` refuses lifecycle APIs,
   and promotion auto-deploy skips lifecycle-managed APIs.
 

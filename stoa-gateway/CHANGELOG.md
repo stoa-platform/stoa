@@ -1,5 +1,66 @@
 # Changelog
 
+## [0.9.72](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.71...stoa-gateway-v0.9.72) (2026-12-31)
+
+
+### Features
+
+* **gateway:** apply a snapshot even when it cannot be saved (CAB-3356) ([c089229](https://github.com/stoa-platform/stoa/commit/c089229b742fd03470462214f68b31abb5194ace))
+* **gateway:** decide jwt subscriptions from snapshots (CAB-3357) ([9ada2be](https://github.com/stoa-platform/stoa/commit/9ada2be9abc06d7cc83641cecfa9cb5a3a0572a8))
+* **gateway:** decide jwt subscriptions from snapshots (CAB-3357) ([d7312fd](https://github.com/stoa-platform/stoa/commit/d7312fddff52472dc7196f0e0f34e7f1cefc4f36))
+* **gateway:** download the subscription snapshot periodically (CAB-3356) ([033d4a3](https://github.com/stoa-platform/stoa/commit/033d4a3084806aa940dfe5964deff69808301f43))
+* **gateway:** download the subscription snapshot periodically (CAB-3356) ([b92189f](https://github.com/stoa-platform/stoa/commit/b92189f98b1190db735a292cb3cf629a2263c2d4))
+* **gateway:** enforce llm provider concurrency limits (CAB-3351) ([2c47026](https://github.com/stoa-platform/stoa/commit/2c47026ba51be27f6cbe5d8383732791d4a6ae95))
+* **gateway:** enforce llm provider concurrency limits (CAB-3351) ([381cf5e](https://github.com/stoa-platform/stoa/commit/381cf5ead7d32b41dea6320d8211ea6bba17f147))
+* **gateway:** expose circuit breaker state transitions as Prometheus counters ([485b7ca](https://github.com/stoa-platform/stoa/commit/485b7ca8e6929c999d695668a94bf3ed7e32ca80))
+* **gateway:** keep a verified registry of subscriptions (CAB-3356) ([9347bc7](https://github.com/stoa-platform/stoa/commit/9347bc7b9215dee2d1c043792b46524ca3ab7bc6))
+* **gateway:** keep a verified registry of subscriptions (CAB-3356) ([96bb86c](https://github.com/stoa-platform/stoa/commit/96bb86c2aa837c7aa29d5f0a036c2bc8e218d047))
+* **gateway:** limit in-flight published api requests (CAB-3350) ([b6813c8](https://github.com/stoa-platform/stoa/commit/b6813c8830a99a0569be8c37db7e8b599322ac1b))
+* **gateway:** limit in-flight published api requests (CAB-3350) ([bd7b329](https://github.com/stoa-platform/stoa/commit/bd7b329104ffff83e6b334a3267799d83fa7234f))
+* **gateway:** optimistic concurrency with ETag and If-Match on admin contracts ([68610cf](https://github.com/stoa-platform/stoa/commit/68610cf4ea19354f818b3189e4c5ee23491b1e84))
+* **gateway:** require contract write preconditions (CAB-3355) ([deec56d](https://github.com/stoa-platform/stoa/commit/deec56d21ba0830af6472ce5c5225357a93fa92f))
+* **gateway:** require contract write preconditions (CAB-3355) ([63a4588](https://github.com/stoa-platform/stoa/commit/63a45886683eccfe4950d1928d7de89f2a2d840a))
+* **gateway:** save the subscription snapshot to a private file (CAB-3356) ([7ad8f86](https://github.com/stoa-platform/stoa/commit/7ad8f868dd2b75340eed498af01653881d8cc43e))
+* **gateway:** save the subscription snapshot to a private file (CAB-3356) ([b0ffc70](https://github.com/stoa-platform/stoa/commit/b0ffc70ebe1ddec0a4c8b8de39616b5e95548281))
+* **gateway:** wire subscription snapshot sync and metrics (CAB-3356) ([3fd901a](https://github.com/stoa-platform/stoa/commit/3fd901ac676b525e421465d1a71be554397d0465))
+* **gateway:** wire subscription snapshot sync and metrics (CAB-3356) ([37ada8b](https://github.com/stoa-platform/stoa/commit/37ada8b6745fe785d1734d569e894e6a337d67b9))
+
+
+### Bug Fixes
+
+* **ci:** merge origin/main into pre-push gate branch ([#4641](https://github.com/stoa-platform/stoa/issues/4641)) ([e37b28d](https://github.com/stoa-platform/stoa/commit/e37b28d5229a83bc67a07bea958a5ac4483b9d8f))
+* **gateway:** align federated MCP tools with the specification ([6e98121](https://github.com/stoa-platform/stoa/commit/6e98121e4661cf638b26fdbfd53e706fdfefe531))
+* **gateway:** align federated MCP tools with the specification ([49c0861](https://github.com/stoa-platform/stoa/commit/49c0861faceb528951796aa2b33adda1038b6866))
+* **gateway:** apply tool caller checks to listings and cached results ([ac7f424](https://github.com/stoa-platform/stoa/commit/ac7f424a1e79c74a191ec18da5e8e443feb4e184))
+* **gateway:** bound stalled streams and subscription slots (CAB-3351) ([05e8ae3](https://github.com/stoa-platform/stoa/commit/05e8ae38e715301fd7c7bf47df9add5933ab0656))
+* **gateway:** bound the connect time in proxy mode (CAB-3349) ([7e84bb5](https://github.com/stoa-platform/stoa/commit/7e84bb5af0cb3a2923ca11d16797a48f00ac1a8e))
+* **gateway:** bound the connect time in proxy mode (CAB-3349) ([9841625](https://github.com/stoa-platform/stoa/commit/98416251eb4648b738373df5f0e239146368a79a))
+* **gateway:** cache subscription checks for five seconds (CAB-3316) ([0d97490](https://github.com/stoa-platform/stoa/commit/0d97490981d47ca201bfef4ea7bcf488f1c069ed))
+* **gateway:** cap refusal records and correct their attribution ([2f2eced](https://github.com/stoa-platform/stoa/commit/2f2eced4d5d04a68370db21677c49e0b463f43b2))
+* **gateway:** enforce and audit rate and quota limits on /mcp ([2208dea](https://github.com/stoa-platform/stoa/commit/2208dead5881215d7d1feef1f6f08c0459e2fc5d))
+* **gateway:** enforce and audit rate and quota limits on /mcp ([cfc73f2](https://github.com/stoa-platform/stoa/commit/cfc73f2f701b4bd371276345d017852aeaebb5c6))
+* **gateway:** enforce the security profile on published routes ([4e05e00](https://github.com/stoa-platform/stoa/commit/4e05e005f830d40401023a48d38740abdf5287f7))
+* **gateway:** enforce the security profile on published routes ([24e63c0](https://github.com/stoa-platform/stoa/commit/24e63c046b8c78c9833f53251ce856d9c966b6ac))
+* **gateway:** guard snapshot control plane urls (CAB-3357) ([dd64d38](https://github.com/stoa-platform/stoa/commit/dd64d380f17af99b4ac15206ed3399f4319684fe))
+* **gateway:** harden circuit breaker labels and state aggregation ([a9db91a](https://github.com/stoa-platform/stoa/commit/a9db91a32af3c17521eec67e6783dc3d81eeb39a))
+* **gateway:** keep tenant out of fallback circuit breaker labels ([7b71b16](https://github.com/stoa-platform/stoa/commit/7b71b16f1e9597115c94f6870615c8a6a70b402f))
+* **gateway:** refresh snapshots on revocation (CAB-3357) ([734545a](https://github.com/stoa-platform/stoa/commit/734545a91e06876e21f4787e7c157a0b835b6b68))
+* **gateway:** refuse revoked API keys within ten seconds without Kafka (CAB-3316) ([172bd12](https://github.com/stoa-platform/stoa/commit/172bd12c934e8ea548e1e23332697e54ff10b4c0))
+* **gateway:** refuse transfer events the api cannot verify (CAB-3344) ([314e3e6](https://github.com/stoa-platform/stoa/commit/314e3e6ac328c9bc0435dee6fd1a2c69b95237f1))
+* **gateway:** reject invalid ToolSet settings and bound kept errors ([6abbc92](https://github.com/stoa-platform/stoa/commit/6abbc927f5222746e71b117c1b3deb5c988b9312))
+* **gateway:** require if-match for served contracts (CAB-3355) ([7b38e52](https://github.com/stoa-platform/stoa/commit/7b38e52182b9f7c6a16a509cd071b389ac818356))
+* **gateway:** require the ToolSet secret and bound connections ([cd4ea27](https://github.com/stoa-platform/stoa/commit/cd4ea27a163744088d7adf15ff7e3b810867641b))
+* **gateway:** require verified FAPI bindings and reject invalid profiles ([8501e10](https://github.com/stoa-platform/stoa/commit/8501e10282e261dba0ef5ae3dd8c1ddc6d62b9e6)), refs [#4587](https://github.com/stoa-platform/stoa/issues/4587)
+* **gateway:** retry ToolSet upstreams and ship GuardrailPolicy CRD ([ad72eaf](https://github.com/stoa-platform/stoa/commit/ad72eaf195055e781a66de4eed1bce11e2f39513))
+* **gateway:** retry ToolSet upstreams and ship GuardrailPolicy CRD ([f8a327d](https://github.com/stoa-platform/stoa/commit/f8a327d7dfc6532b6988328c987067f159f4b5da))
+* **gateway:** strip tenants from route labels and disambiguate counters ([2c5bd86](https://github.com/stoa-platform/stoa/commit/2c5bd8631219d17b15ee72626ce8509e87294584))
+* **gateway:** tighten federated tool caching, listings and streams ([209a6ac](https://github.com/stoa-platform/stoa/commit/209a6ace6abbba3e1bc88e000f9d33f16af1592c))
+* **gateway:** treat zero llm concurrency as unlimited (CAB-3351) ([aa0b3b8](https://github.com/stoa-platform/stoa/commit/aa0b3b8823193c5773a3375ccc826021faf83acd))
+* **gateway:** use typed keys for rate limit buckets ([73d0a12](https://github.com/stoa-platform/stoa/commit/73d0a12b19638eb430d45eddfbd839b91c8acd9b))
+* **gateway:** use typed keys for rate limit buckets ([033f184](https://github.com/stoa-platform/stoa/commit/033f184b9bb9574eda0bedd6fd2ae331bfc2d41e))
+* **gateway:** write the shared transfer audit format (CAB-3344) ([75931ca](https://github.com/stoa-platform/stoa/commit/75931caecb0be18e50a428fb09e301d5fd2666d2))
+* **gateway:** write the shared transfer audit format (CAB-3344) ([8b13167](https://github.com/stoa-platform/stoa/commit/8b13167de8f6c1a566c6f8933c7cd1529e9a8de8))
+
 ## [0.9.71](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.70...stoa-gateway-v0.9.71) (2026-12-28)
 
 

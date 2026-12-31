@@ -20,7 +20,11 @@ from src.schemas.gateway import (
     PaginatedGatewayDeployments,
 )
 from src.services.deployment_orchestration_service import DeploymentOrchestrationService
-from src.services.gateway_deployment_service import EnvoyPrefixConflict, GatewayDeploymentService
+from src.services.gateway_deployment_service import (
+    EnvoyPrefixConflict,
+    GatewayDeploymentService,
+    LifecycleManagedDeploymentError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -240,6 +244,8 @@ async def undeploy(
     svc = GatewayDeploymentService(db)
     try:
         await svc.undeploy(deployment_id)
+    except LifecycleManagedDeploymentError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     await db.commit()
@@ -255,6 +261,8 @@ async def force_sync(
     svc = GatewayDeploymentService(db)
     try:
         deployment = await svc.force_sync(deployment_id)
+    except LifecycleManagedDeploymentError as e:
+        raise HTTPException(status_code=409, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     await db.commit()

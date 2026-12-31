@@ -6,6 +6,7 @@ Flow:
 3. disconnect: remove server + Vault credentials
 """
 
+import asyncio
 import base64
 import hashlib
 import logging
@@ -97,7 +98,7 @@ class ConnectorOAuthService:
             )
 
         # Resolve provider client_id: DCR → template column → env var → Vault
-        client_id = self._resolve_client_id(template)
+        client_id = await self._resolve_client_id(template)
         if not client_id and template.oauth_registration_url:
             # Dynamic Client Registration (RFC 7591) — one-click connect
             client_id = await self._dynamic_client_registration(
@@ -207,8 +208,8 @@ class ConnectorOAuthService:
         await self.session_repo.delete(pending)
 
         # Resolve provider credentials: template/env → Vault → pending session fallback
-        client_id = self._resolve_client_id(template)
-        client_secret = self._resolve_client_secret(template)
+        client_id = await self._resolve_client_id(template)
+        client_secret = await self._resolve_client_secret(template)
         if not client_secret and pending_client_secret:
             client_secret = pending_client_secret
 
@@ -412,7 +413,7 @@ class ConnectorOAuthService:
     # ── Credential resolution (template → env → Vault fallback) ──
 
     @staticmethod
-    def _resolve_client_id(template: MCPConnectorTemplate) -> str:
+    async def _resolve_client_id(template: MCPConnectorTemplate) -> str:
         """Resolve OAuth client_id for a connector.
 
         Priority:
@@ -431,11 +432,11 @@ class ConnectorOAuthService:
             return env_val
 
         # 3. Vault fallback (legacy path)
-        vault_creds = ConnectorOAuthService._get_vault_provider_credentials(template.slug)
+        vault_creds = await asyncio.to_thread(ConnectorOAuthService._get_vault_provider_credentials, template.slug)
         return vault_creds.get("client_id", "")
 
     @staticmethod
-    def _resolve_client_secret(template: MCPConnectorTemplate) -> str:
+    async def _resolve_client_secret(template: MCPConnectorTemplate) -> str:
         """Resolve OAuth client_secret for a connector.
 
         For PKCE-only providers (e.g. Linear), client_secret is not needed and
@@ -452,12 +453,12 @@ class ConnectorOAuthService:
             return env_val
 
         # 2. Vault fallback
-        vault_creds = ConnectorOAuthService._get_vault_provider_credentials(template.slug)
+        vault_creds = await asyncio.to_thread(ConnectorOAuthService._get_vault_provider_credentials, template.slug)
         return vault_creds.get("client_secret", "")
 
     @staticmethod
     def _get_vault_provider_credentials(slug: str) -> dict[str, Any]:
-        """Legacy fallback: retrieve provider app credentials from Vault.
+        """Legacy fallback: retrieve provider app credentials from Vault. Blocking: call it in a thread.
 
         Provider credentials are stored at: secret/data/mcp-connector-templates/{slug}
         """

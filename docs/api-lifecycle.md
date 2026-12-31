@@ -354,15 +354,30 @@ that depends on it, lifecycle-managed or not. In one transaction, it:
 - revokes the `pending`, `active` and `suspended` subscriptions, with the reason
   `API deleted`.
 
+Creation, approval and reactivation lock the same catalog row as deletion.
+A writer that finds a deleted API cannot grant access. Provisioning stores
+the gateway UUID with each application ID. If an existing application has no
+verified gateway binding, deletion returns HTTP 409. For applications created
+before migration `115_subscription_gateway`, verify the original gateway and
+record its UUID in `subscriptions.provisioned_gateway_id` before retrying.
+The current primary gateway may have changed.
+
 If one of these steps fails, nothing changes. After the commit, the control plane
 sends the same notifications as when a subscription is revoked, and removes the
 gateway applications. The STOA gateway stops serving the API at its next poll of
-the route table.
+the route table. Kong and Envoy agents reconcile removal requests when polling.
 
-The webMethods agent deletes the API from webMethods at its next poll, or on the
-removal event, then confirms it. An agent that is too old to do this keeps the
-route: the deployment stays in `deleting`, with an error that asks to upgrade
-`stoa-connect`. The upgraded agent then removes the route by itself.
+The webMethods agent deletes the API from webMethods at its next poll or on the
+removal event, then confirms removal. In `legacy`, `dual` and `sse_only` modes,
+deleting the API requires a webMethods agent that advertises `route_removal`.
+Upgrade `stoa-connect` before retrying deletion. If you only undeploy the API
+from an older agent, the deployment stays in `deleting` with an upgrade message.
+The upgraded agent then removes the route automatically.
+
+Deletion returns HTTP 409 and rolls back if any gateway lacks a supported
+removal path. Direct push deployments require a gateway resource ID and an
+enabled sync engine. Verify route removal on the affected gateway before
+retiring its deployment and retrying deletion.
 
 ## Legacy Deployment Hardening
 

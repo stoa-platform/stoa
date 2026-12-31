@@ -38,6 +38,44 @@ def synced_documentation_url(server_name: str, server_data: dict) -> str | None:
     return url
 
 
+class DeclarationError(ValueError):
+    """A declaration from Git that cannot be applied. An administrator may read its message."""
+
+
+class ServerNameTakenError(DeclarationError):
+    """The name belongs to another owner. Server names are unique across the platform."""
+
+
+def server_owner(tenant_id: str) -> str | None:
+    """Return the tenant that owns the servers declared under this ID, None for the platform."""
+    if not isinstance(tenant_id, str) or not tenant_id or tenant_id != tenant_id.strip():
+        raise DeclarationError("A tenant ID or _platform is required")
+    return None if tenant_id == "_platform" else tenant_id
+
+
+def check_server_owner(server: MCPServer, owner: str | None) -> None:
+    """Never hand an existing server over: its tools and subscriptions belong to its owner."""
+    if server.tenant_id != owner:
+        raise ServerNameTakenError(f"MCP server name {server.name} is already in use")
+
+
+def declared_tools(tools_data: list[dict] | None) -> dict[str, dict]:
+    """Index tools by name, before anything is written. Refuse an ambiguous or malformed declaration."""
+    if tools_data is None:
+        return {}
+    if not isinstance(tools_data, list) or not all(isinstance(tool, dict) for tool in tools_data):
+        raise DeclarationError("Tools must be a list of objects")
+    tools: dict[str, dict] = {}
+    for index, tool in enumerate(tools_data):
+        name = tool.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise DeclarationError(f"tool[{index}]: invalid name (type: {type(name).__name__})")
+        if name in tools:
+            raise DeclarationError(f"tool[{index}]: duplicate name")
+        tools[name] = tool
+    return tools
+
+
 @dataclass
 class SyncResult:
     """Result of a sync operation."""
@@ -84,7 +122,12 @@ class MCPSyncService:
 
         Returns:
             The synced MCPServer instance, or None if failed
+
+        Raises:
+            DeclarationError: the declaration is malformed, or its name belongs to another owner,
+                whose record is then left untouched
         """
+        owner = server_owner(tenant_id)
         logger.info(f"Syncing MCP server {server_name} for tenant {tenant_id}")
 
         try:
@@ -99,6 +142,9 @@ class MCPSyncService:
                 select(MCPServer).where(MCPServer.name == server_name).options(selectinload(MCPServer.tools))
             )
             existing_server = result.scalar_one_or_none()
+            if existing_server:
+                check_server_owner(existing_server, owner)
+            tools = list(declared_tools(server_data.get("tools")).values())
 
             # 3. Map category string to enum
             category_map = {
@@ -122,7 +168,6 @@ class MCPSyncService:
                 existing_server.description = server_data.get("description", "")
                 existing_server.icon = server_data.get("icon")
                 existing_server.category = category
-                existing_server.tenant_id = tenant_id if tenant_id != "_platform" else None
                 existing_server.visibility = server_data.get("visibility", {"public": True})
                 existing_server.requires_approval = server_data.get("requires_approval", False)
                 existing_server.auto_approve_roles = server_data.get("auto_approve_roles", [])
@@ -147,7 +192,7 @@ class MCPSyncService:
                     description=server_data.get("description", ""),
                     icon=server_data.get("icon"),
                     category=category,
-                    tenant_id=tenant_id if tenant_id != "_platform" else None,
+                    tenant_id=owner,
                     visibility=server_data.get("visibility", {"public": True}),
                     requires_approval=server_data.get("requires_approval", False),
                     auto_approve_roles=server_data.get("auto_approve_roles", []),
@@ -164,20 +209,26 @@ class MCPSyncService:
                 logger.info(f"Created new MCP server {server_name}")
 
             # 5. Sync tools
-            await self._sync_tools(server, server_data.get("tools", []))
+            await self._sync_tools(server, tools)
 
             await self.db.commit()
             await self.db.refresh(server)
 
             return server
 
+        except ServerNameTakenError:
+            await self.db.rollback()
+            raise
+
         except Exception as e:
             logger.error(f"Failed to sync MCP server {server_name}: {e}")
             await self.db.rollback()
 
-            # Update sync status to error if server exists
+            # Update sync status to error if server exists, for its own owner only
             try:
-                result = await self.db.execute(select(MCPServer).where(MCPServer.name == server_name))
+                result = await self.db.execute(
+                    select(MCPServer).where(MCPServer.name == server_name, MCPServer.tenant_id == owner)
+                )
                 existing = result.scalar_one_or_none()
                 if existing:
                     existing.sync_status = MCPServerSyncStatus.ERROR
@@ -186,6 +237,8 @@ class MCPSyncService:
             except Exception:
                 pass
 
+            if isinstance(e, DeclarationError):
+                raise
             return None
 
     async def _sync_tools(self, server: MCPServer, tools_data: list[dict]) -> int:

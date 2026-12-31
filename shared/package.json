@@ -21,6 +21,6 @@
     "openapi-typescript": "^7.13.0"
   },
   "overrides": {
-    "js-yaml": "4.3.2"
+    "js-yaml": "4.3.3"
   }
 }

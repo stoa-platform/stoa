@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+import respx
 from fastapi import FastAPI
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -28,6 +29,7 @@ from src.models.gateway_instance import GatewayInstance, GatewayInstanceStatus, 
 from src.models.promotion import Promotion
 from src.models.subscription import ProvisioningStatus, Subscription, SubscriptionStatus
 from src.models.webhook import TenantWebhook, WebhookDelivery
+from src.repositories.subscription import SubscriptionRepository
 from src.routers import apis, gateway_deployments
 from src.routers.api_lifecycle import _build_service
 from src.routers.gateway_internal import (
@@ -278,33 +280,76 @@ async def test_regression_deleting_an_api_ends_its_subscriptions(db: AsyncSessio
 
 
 async def test_regression_applications_are_removed_although_the_route_is_gone(
-    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, respx_mock: respx.MockRouter
 ) -> None:
-    """The adapter is found through the synced deployment, which the deletion takes away."""
-    removed: list[str] = []
-
-    class Adapter:
-        async def delete_policy(self, policy_id: str, auth_token: str | None = None) -> AdapterResult:
-            return AdapterResult(success=True, resource_id=policy_id)
-
-        async def deprovision_application(self, app_id: str, auth_token: str | None = None) -> AdapterResult:
-            removed.append(app_id)
-            return AdapterResult(success=True, resource_id=app_id)
-
-    async def create(*_args: object, **_kwargs: object) -> Adapter:
-        return Adapter()
-
-    monkeypatch.setattr("src.services.credential_resolver.create_adapter_with_credentials", create)
+    """The real adapters must remove each app on its original host after a primary change."""
     monkeypatch.setattr(provisioning_service, "RETRY_DELAYS", [0, 0, 0])
     await _lifecycle_api(db)
-    subscription = _subscription(gateway_app_id="app-1", provisioning_status=ProvisioningStatus.READY.value)
-    db.add(subscription)
-    await db.commit()
+    rows = await _deployments(db)
+    subscriptions = []
+    removals = []
+    for row in rows:
+        for target in rows:
+            target.sync_status = DeploymentSyncStatus.SYNCED if target == row else DeploymentSyncStatus.PENDING
+        gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+        gateway.source = "manual"
+        gateway.gateway_type = GatewayType.WEBMETHODS
+        gateway.base_url = f"https://{gateway.name}.test"
+        gateway.auth_config = {"type": "basic"}
+        row.gateway_resource_id = "orders"
+        sub = _subscription(application_name=f"app-{gateway.name}")
+        subscriptions.append(sub)
+        db.add(sub)
+        await db.commit()
 
+        base = f"{gateway.base_url}/rest/apigateway"
+        respx_mock.get(f"{base}/applications").respond(200, json={"applications": []})
+        respx_mock.post(f"{base}/applications").respond(201, json={"id": sub.application_name})
+        respx_mock.put(f"{base}/applications/{sub.application_name}/apis").respond(204)
+        respx_mock.delete(f"{base}/policyActions/quota-{sub.id}").respond(204)
+        removals.append(respx_mock.delete(f"{base}/applications/{sub.application_name}").respond(204))
+        await provisioning_service.provision_on_approval(db, sub, None, "test")
+        await db.refresh(sub)
+        assert (sub.provisioned_gateway_id, sub.gateway_app_id) == (gateway.id, sub.application_name)
     assert (await _delete(db)).status_code == 200
+    assert [route.call_count for route in removals] == [1, 1]
+    for sub in subscriptions:
+        await db.refresh(sub)
+        assert sub.provisioning_status == ProvisioningStatus.DEPROVISIONED
 
-    await db.refresh(subscription)
-    assert (removed, subscription.provisioning_status) == (["app-1"], ProvisioningStatus.DEPROVISIONED)
+
+@pytest.mark.parametrize("binding", ["missing", "foreign"])
+async def test_regression_unverified_application_gateway_refuses_delete(
+    db: AsyncSession, kafka: Kafka, binding: str
+) -> None:
+    api = await _lifecycle_api(db)
+    sub = _subscription(gateway_app_id="old-app")
+    if binding == "foreign":
+        row, _ = await _deployments(db)
+        gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+        gateway.tenant_id = "other"
+        sub.provisioned_gateway_id = gateway.id
+    db.add(sub)
+    await db.commit()
+    assert (await _delete(db)).status_code == 409
+    await db.refresh(api)
+    await db.refresh(sub)
+    assert api.deleted_at is None
+    assert sub.status == SubscriptionStatus.ACTIVE
+
+
+async def test_regression_late_provisioning_cannot_restore_revoked_access(db: AsyncSession, kafka: Kafka) -> None:
+    await _lifecycle_api(db)
+    sub = _subscription()
+    db.add(sub)
+    await db.commit()
+    sub_id = sub.id
+    assert (await _delete(db)).status_code == 200
+    sub = await db.get(Subscription, sub_id)
+    await provisioning_service.provision_on_approval(db, sub, None, "late")
+    await db.refresh(sub)
+    assert sub.status == SubscriptionStatus.REVOKED
+    assert sub.provisioning_status == ProvisioningStatus.NONE
 
 
 async def test_regression_a_failed_teardown_deletes_nothing(
@@ -402,3 +447,252 @@ async def test_regression_a_failed_removal_is_not_turned_into_a_publication(
     await engine._reconcile_all()
     db.expire_all()
     assert (calls, await _deployments(db)) == (["delete", "delete"], [])
+
+
+async def test_regression_missing_gateway_only_retries_removal(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    row.gateway_resource_id = "old-route"
+    gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+    row_id = row.id
+    await db.commit()
+    assert (await _delete(db)).status_code == 200
+    await db.refresh(gateway)
+    gateway.deleted_at = datetime.now(UTC)
+    await db.commit()
+    engine = sync_engine.SyncEngine()
+    engine._semaphore = asyncio.Semaphore(1)
+    await engine._reconcile_one(row_id)
+    await db.refresh(row)
+    assert row.sync_status == DeploymentSyncStatus.DELETING
+    assert row.sync_error == "Gateway instance not found"
+    gateway.deleted_at = None
+    await db.commit()
+    removed = []
+
+    async def remove(resource: str) -> AdapterResult:
+        removed.append(resource)
+        return AdapterResult(success=True)
+
+    async def noop() -> None:
+        pass
+
+    async def create(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(connect=noop, disconnect=noop, delete_api=remove)
+
+    monkeypatch.setattr(sync_engine, "create_adapter_with_credentials", create)
+    await engine._reconcile_one(row_id)
+    assert removed == ["old-route"]
+
+
+@pytest.mark.parametrize("outcome", ["published", "removed", "error", "exception", "newer"])
+async def test_regression_sync_finishing_after_delete(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    row.sync_status = DeploymentSyncStatus.PENDING
+    row.desired_generation += 1
+    row.gateway_resource_id = None
+    row_id = row.id
+    await db.commit()
+    removed = []
+
+    async def sync(*_args: object) -> AdapterResult:
+        if outcome == "newer":
+            await db.refresh(row)
+            row.desired_generation += 1
+            row.sync_status = DeploymentSyncStatus.PENDING
+            await db.commit()
+        else:
+            assert (await _delete(db)).status_code == 200
+            if outcome == "removed":
+                # A removal ACK may arrive while the adapter is still publishing.
+                await db.delete(await db.get(GatewayDeployment, row_id))
+                await db.commit()
+        if outcome == "exception":
+            raise ConnectionError("lost response")
+        return AdapterResult(success=outcome != "error", resource_id="late-route")
+
+    async def remove(resource: str) -> AdapterResult:
+        removed.append(resource)
+        return AdapterResult(success=len(removed) > 1, error="try again")
+
+    async def noop() -> None:
+        pass
+
+    async def create(*_args: object, **_kwargs: object) -> SimpleNamespace:
+        return SimpleNamespace(connect=noop, disconnect=noop, sync_api=sync, delete_api=remove)
+
+    monkeypatch.setattr(sync_engine, "create_adapter_with_credentials", create)
+    engine = sync_engine.SyncEngine()
+    engine._semaphore = asyncio.Semaphore(1)
+    await engine._reconcile_one(row_id)
+    db.expire_all()
+    current = await db.get(GatewayDeployment, row_id)
+    if outcome == "newer":
+        assert (current.sync_status, current.desired_generation, removed) == (DeploymentSyncStatus.PENDING, 3, [])
+        return
+    if outcome == "removed":
+        (current,) = [dep for dep in await _deployments(db) if dep.gateway_resource_id == "late-route"]
+        row_id = current.id
+    assert current.sync_status == DeploymentSyncStatus.DELETING
+    if outcome in ("published", "removed"):
+        assert (current.gateway_resource_id, removed) == ("late-route", ["late-route"])
+        await engine._reconcile_one(row_id)
+        db.expire_all()
+        assert removed == ["late-route", "late-route"]
+        assert await db.get(GatewayDeployment, row_id) is None
+
+
+@pytest.mark.parametrize("failure", ["commit", "queue"])
+async def test_regression_rollback_discards_removal_events(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    monkeypatch.setattr(settings, "DEPLOY_MODE", "dual")
+    await _lifecycle_api(db)
+    events = event_bus.subscribe(event_types=["undeploy"])
+    service = gateway_deployment_service.GatewayDeploymentService
+    queue = service.queue_sse_event
+    pending = []
+
+    def enqueue(session: AsyncSession, deployment: GatewayDeployment, tenant: str) -> None:
+        pending.append(deployment.id)
+        if failure == "queue" and len(pending) == 2:
+            raise RuntimeError("queue unavailable")
+        queue(session, deployment, tenant)
+
+    monkeypatch.setattr(service, "queue_sse_event", staticmethod(enqueue))
+    commit = db.commit
+
+    async def fail_commit() -> None:
+        raise RuntimeError("commit failed")
+
+    if failure == "commit":
+        monkeypatch.setattr(db, "commit", fail_commit)
+    try:
+        assert (await _delete(db)).status_code == 500
+        assert len(pending) == 2
+        await commit()  # A later transaction must not publish the discarded events.
+        assert events.queue.empty()
+        assert await _served(db) == ["/apis/orders", "/apis/orders"]
+    finally:
+        event_bus.unsubscribe(events)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "dual", "sse_only"])
+async def test_regression_delete_waits_for_webmethods_agent_with_route_removal(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setattr(settings, "DEPLOY_MODE", mode)
+    await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+    gateway.gateway_type = GatewayType.STOA
+    gateway.target_gateway_type = "webmethods"
+    gateway.deployment_mode = "connect"
+    gateway.capabilities = ["route_removal"]
+    await db.commit()
+
+    assert (await _delete(db)).status_code == 200
+    await db.refresh(row)
+    assert (row.sync_status, row.sync_error) == (DeploymentSyncStatus.DELETING, None)
+
+
+@pytest.mark.parametrize("mode", ["legacy", "dual", "sse_only"])
+async def test_regression_unsupported_agent_removal_refuses_delete(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    monkeypatch.setattr(settings, "DEPLOY_MODE", mode)
+    api = await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+    gateway.gateway_type = GatewayType.STOA
+    gateway.target_gateway_type = "webmethods"
+    gateway.deployment_mode = "connect"
+    subscription = _subscription()
+    db.add(subscription)
+    await db.commit()
+    events = event_bus.subscribe(event_types=["undeploy"])
+    try:
+        response = await _delete(db)
+        assert response.status_code == 409
+        assert "removal" in response.json()["detail"]
+        await db.refresh(api)
+        await db.refresh(subscription)
+        assert api.deleted_at is None
+        assert subscription.status == SubscriptionStatus.ACTIVE
+        assert await _served(db) == ["/apis/orders", "/apis/orders"]
+        assert events.queue.empty()
+    finally:
+        event_bus.unsubscribe(events)
+
+
+@pytest.mark.parametrize("by_uuid", [False, True])
+async def test_regression_deleted_api_rejects_creation_and_stale_approval(
+    db: AsyncSession, kafka: Kafka, by_uuid: bool
+) -> None:
+    api = await _lifecycle_api(db)
+    reference = str(api.id) if by_uuid else api.api_id
+    pending = _subscription(SubscriptionStatus.PENDING, api_id=reference)
+    db.add(pending)
+    await db.commit()
+    async with AsyncSession(db.bind, expire_on_commit=False) as other:
+        stale = await other.get(Subscription, pending.id)
+        assert stale.status == SubscriptionStatus.PENDING
+        assert (await _delete(db)).status_code == 200
+        repo = SubscriptionRepository(other)
+        with pytest.raises(ValueError, match="API has been deleted"):
+            await repo.update_status(stale, SubscriptionStatus.ACTIVE)
+        with pytest.raises(ValueError, match="API has been deleted"):
+            await repo.create(_subscription(api_id=reference))
+        await other.commit()
+    await db.refresh(pending)
+    assert pending.status == SubscriptionStatus.REVOKED
+
+
+@pytest.mark.parametrize("db", [pytest.param("postgresql", marks=pytest.mark.integration)], indirect=True)
+async def test_regression_delete_waits_for_subscription_writer(db: AsyncSession, kafka: Kafka) -> None:
+    api = await _lifecycle_api(db)
+    async with AsyncSession(db.bind, expire_on_commit=False) as writer:
+        sub = await SubscriptionRepository(writer).create(_subscription(api_id=str(api.id)))
+        deletion = asyncio.create_task(_delete(db))
+        try:
+            done, _ = await asyncio.wait([deletion], timeout=0.25)
+            assert not done
+        finally:
+            await writer.commit()
+            response = await asyncio.wait_for(deletion, timeout=5)
+        assert response.status_code == 200
+        await writer.refresh(sub)
+        assert sub.status == SubscriptionStatus.REVOKED
+
+
+async def test_regression_legacy_push_requires_a_running_removal_path(
+    db: AsyncSession, kafka: Kafka, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _lifecycle_api(db)
+    row, _ = await _deployments(db)
+    gateway = await db.get(GatewayInstance, row.gateway_instance_id)
+    gateway.gateway_type = GatewayType.WEBMETHODS
+    gateway.source = "manual"
+    row.gateway_resource_id = "published"
+    await db.commit()
+    monkeypatch.setattr(settings, "SYNC_ENGINE_ENABLED", False)
+    assert (await _delete(db)).status_code == 409
+    assert await _served(db) == ["/apis/orders", "/apis/orders"]
+
+
+async def test_regression_legacy_deploy_cannot_republish_deleted_catalog(db: AsyncSession, kafka: Kafka) -> None:
+    api = await _lifecycle_api(db)
+    api.api_metadata = {}
+    api_id = api.id
+    row, _ = await _deployments(db)
+    gateway_id = row.gateway_instance_id
+    await db.commit()
+    assert (await _delete(db)).status_code == 200
+    with pytest.raises(ValueError, match="catalog entry not found"):
+        await gateway_deployment_service.GatewayDeploymentService(db).deploy_api(api_id, [gateway_id])
+    assert await _served(db) == []

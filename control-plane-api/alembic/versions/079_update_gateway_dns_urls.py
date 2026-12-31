@@ -6,25 +6,26 @@ Create Date: 2026-03-25
 
 Replaces raw IPs with DNS names for Kong and Gravitee gateways.
 Also registers stoa-connect and stoa-link instances per VPS.
-Set STOA_DB_SEED_PROFILE to 'none' (case-insensitive) to skip these new instances.
+Set STOA_DB_SEED_PROFILE to 'full' (case-insensitive) to insert sample data.
 
 DNS convention:
   {type}.gostoa.dev              → Gateway admin API
   connect-{type}.gostoa.dev      → stoa-connect agent (:9100)
   link-{type}.gostoa.dev         → stoa-link sidecar (:9200)
 """
-from typing import Sequence, Union
 
-from alembic import op
-import sqlalchemy as sa
-import os
 import uuid
+from collections.abc import Sequence
 
+import sqlalchemy as sa
+from alembic import op
+
+from src.db.migration_seed import sample_data_enabled
 
 revision: str = "079_update_gateway_dns_urls"
-down_revision: Union[str, None] = "078_create_signed_certificates"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "078_create_signed_certificates"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 # --- URL updates for existing gateways (IP → DNS) ---
@@ -145,7 +146,7 @@ def upgrade() -> None:
             {"name": update["name"], "new_url": update["new_url"]},
         )
 
-    if os.getenv("STOA_DB_SEED_PROFILE", "full").lower() == "none":
+    if not sample_data_enabled():
         return
 
     # 2. Insert stoa-connect + stoa-link instances

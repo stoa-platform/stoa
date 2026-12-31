@@ -210,7 +210,8 @@ confidential data out of prompts, attachments, and automatically collected conte
 You must understand every change you submit and take responsibility for its
 correctness, security, license compliance, and fit for the project. Follow the
 guide's commit message instructions to disclose any AI-generated content you
-submit. A human must verify the final change before merge.
+submit. [Review Before Merge](../CONTRIBUTING.md#review-before-merge) states who
+reads a change before it merges.
 
 ## License
 

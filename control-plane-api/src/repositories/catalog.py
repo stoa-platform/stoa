@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from src.models.api_gateway_assignment import ApiGatewayAssignment
 from src.models.catalog import APICatalog, AudienceEnum, MCPToolsCatalog
@@ -193,6 +194,22 @@ class CatalogRepository:
                 APICatalog.deleted_at.is_(None),
             )
         )
+
+    async def get_route_owner(self, route_id: str) -> APICatalog | None:
+        """Return the catalog entry whose UUID is this gateway route id, even when soft-deleted.
+
+        Callers must check ``deleted_at``: a deleted entry is not the same as an unknown id.
+        """
+        try:
+            catalog_id = UUID(route_id)
+        except ValueError:
+            return None
+        result = await self.session.execute(
+            select(APICatalog)
+            .options(load_only(APICatalog.tenant_id, APICatalog.api_id, APICatalog.deleted_at))
+            .where(APICatalog.id == catalog_id)
+        )
+        return result.scalar_one_or_none()
 
     async def find_api_by_name(
         self,

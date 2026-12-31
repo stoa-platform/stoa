@@ -1,5 +1,6 @@
 """Exercise the release workflow's actual checks with synthetic GitHub responses."""
 
+import hashlib
 import io
 import json
 import os
@@ -59,7 +60,7 @@ def test_regression_release_candidate_gate_requires_real_replay():
         )
     creator = JOBS["release-please"]
     assert creator["needs"] == "release-gate"
-    assert creator["if"] == "needs.release-gate.result == 'success'"
+    assert creator["if"] == "needs.release-gate.result == 'success' && github.ref == 'refs/heads/main'"
     assert creator["env"]["META"] == "${{ needs.release-gate.outputs.authorized }}"
     assert gate["outputs"]["authorized"] == "${{ steps.gate.outputs.authorized }}"
     assert step("release-please", "release")["if"] == "steps.preflight.outputs.create == 'true'"
@@ -105,7 +106,7 @@ def test_ac1_maintenance_and_creation_are_separate():
     assert [name for name, _, _ in actions] == ["maintain-release-pr"]
     maintenance, index, action = actions[0]
     token = "${{ secrets.RELEASE_PLEASE_TOKEN }}"
-    assert action["uses"].endswith("@551209b7dd10cb61b2fbcdce28aa097d1e689759")
+    assert action["uses"].endswith("@27f1e904f8f8f51ba798e71484ab92895a74d0dc")
     assert action["with"] == {
         "token": token,
         "config-file": "release-please-config.json",
@@ -114,7 +115,11 @@ def test_ac1_maintenance_and_creation_are_separate():
     }
     steps = JOBS["release-please"]["steps"]
     release = step("release-please", "release")
-    assert release["env"] == {"GH_TOKEN": token, "PLAN": "${{ steps.preflight.outputs.plan }}"}
+    assert release["env"] == {
+        "GH_TOKEN": token, "PLAN": "${{ steps.preflight.outputs.plan }}",
+        "RELEASE_SIGNING_KEY": "${{ secrets.RELEASE_SIGNING_KEY }}",
+        **{k: "${{ vars." + k + " }}" for k in ("RELEASE_SIGNING_KEY_TYPE", "RELEASE_TAGGER_NAME", "RELEASE_TAGGER_EMAIL")},
+    }
     for name, i in [(maintenance, index), ("release-please", steps.index(release))]:
         check = JOBS[name]["steps"][i - 1]
         assert check["env"] == {"RELEASE_PLEASE_TOKEN": token}
@@ -335,11 +340,40 @@ def test_ac2_build_selection_and_dependencies():
     assert set(producer["needs"]) == {"resolve-candidate", "build-candidate-images"}
     assert "if" not in producer
     assert step("candidate-manifest", "upload")["with"]["name"] == "release-candidate"
-    assert set(producer["outputs"]) == {"artifact_id", "attempt", "json_sha", "text_sha", "revision", "images"}
+    assert set(producer["outputs"]) == {"artifact_id", "attempt", "json_sha", "text_sha", "revision", "images", "sboms"}
+
+
+def spdx(name, version="", digest=None, **extra):
+    root = {"SPDXID": "SPDXRef-root", "name": name, "versionInfo": version}
+    if digest:
+        root["checksums"] = [{"algorithm": "SHA256", "checksumValue": digest.removeprefix("sha256:")}]
+    return json.dumps({
+        "spdxVersion": "SPDX-2.3", "packages": [root, {"SPDXID": "SPDXRef-dependency", "name": "dependency"}],
+        "relationships": [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES",
+                           "relatedSpdxElement": "SPDXRef-root"}], **extra,
+    }).encode()
+
+
+def image_evidence(name):
+    children = {arch: spdx(name, digest=digest) for arch, digest in CHILDREN.items()}
+    links = [{"externalDocumentId": "DocumentRef-" + arch, "checksum": {
+        "algorithm": "SHA256", "checksumValue": hashlib.sha256(raw).hexdigest()}} for arch, raw in children.items()]
+    return {**children, "index": spdx(name, digest=REFS[name].split("@")[1], externalDocumentRefs=links)}
 
 
 def produce(case="valid", components=COMPONENTS):
     docs = {}
+    sources = {f"source-{k}.json": spdx(k, v) for k, v in components.items()}
+    if case == "no-source-sbom":
+        sources = {}
+    if case == "stale-source-sbom":
+        sources = {name: raw.replace(VERSION.encode(), b"1.2.2") for name, raw in sources.items()}
+
+    def source(path):
+        if path.name not in sources:
+            raise FileNotFoundError(path)
+        return sources[path.name]
+
     repos = json.loads(next(s["env"]["PRODUCT_REPOS"] for s in SMOKE["jobs"]["demo-smoke"]["steps"]
                             if "PRODUCT_REPOS" in s.get("env", {})))
     artifacts = [{"id": i, "name": "published-" + name, "created_at": "2026-01-02", "expired": False}
@@ -372,13 +406,20 @@ def produce(case="valid", components=COMPONENTS):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as files:
             files.writestr("evidence/publication.json", json.dumps(proof))
+            for kind, raw in image_evidence(name).items():
+                if case == "other-image-sbom" and kind == "arm64":
+                    raw = image_evidence(name)["amd64"]
+                if case == "unlinked-image-sbom" and kind == "arm64":
+                    raw += b"\n"
+                if not (case == "no-image-sbom" and kind == "index"):
+                    files.writestr(f"evidence/{kind}.spdx.json", raw)
             if case == "two-files":
                 files.writestr("other/publication.json", json.dumps(proof))
         return archive.getvalue()
 
     with patch("subprocess.check_output", query), patch("subprocess.run"), patch.object(
         Path, "write_bytes", lambda path, data: docs.update({path.name: data})
-    ):
+    ), patch.object(Path, "read_bytes", source):
         out = execute("candidate-manifest", "manifest", REVISION="" if case == "no-sha" else R,
                       COMPONENTS=json.dumps(components), FIRST_ATTEMPT="1",
                       TAGS=json.dumps(sorted(f"{k}-v{v}" for k, v in components.items())))
@@ -390,6 +431,24 @@ def produce(case="valid", components=COMPONENTS):
 def test_ac2_reject_invalid_publication(case):
     with pytest.raises(SystemExit):
         produce(case)
+
+
+@pytest.mark.parametrize("case", ["no-source-sbom", "stale-source-sbom", "no-image-sbom", "other-image-sbom",
+                                  "unlinked-image-sbom"])
+def test_regression_release_requires_valid_sboms(case):
+    with pytest.raises((SystemExit, FileNotFoundError)):
+        produce(case, {"portal": VERSION})
+
+
+def test_regression_release_sboms_cover_each_component():
+    meta, docs = produce(components={"stoa-go": VERSION, "portal": VERSION})
+    portal = "portal-v" + VERSION
+    assert {tag: set(files) for tag, files in json.loads(meta["sboms"]).items()} == {
+        TAG: {TAG + ".source.spdx.json"},
+        portal: {f"{portal}.{kind}.spdx.json" for kind in ("source", "image-amd64", "image-arm64", "image-index")},
+    }
+    assert docs[portal + ".image-arm64.spdx.json"] == image_evidence("portal")["arm64"]
+    assert "${{ runner.temp }}/*.spdx.json" in step("candidate-manifest", "upload")["with"]["path"].splitlines()
 
 
 def test_ac2_go_only_still_qualifies_four_indexes():
@@ -465,9 +524,13 @@ def verify(case="valid", phase="gate", created=None, *, listing=None):
         meta["text_sha"] = "0" * 64
     if case == "input":
         meta["images"] += " "
+    if case == "sbom-content":
+        docs[TAG + ".source.spdx.json"] += b" "
+    if case == "sbom-coverage":
+        meta["sboms"] = json.dumps({TAG: {}})
     if case == "full-rerun":
         meta["attempt"] = "2"
-    resumed = case in ("resume", "asset", "published", "partial", "full-rerun")
+    resumed = case in ("resume", "asset", "published", "partial", "full-rerun", "no-attached-sbom")
     action = {"stoa-go--" + k: v for k, v in {
         "release_created": "true", "version": VERSION, "tag_name": TAG, "id": "10",
     }.items()}
@@ -526,10 +589,11 @@ def verify(case="valid", phase="gate", created=None, *, listing=None):
             uploads.append(name)
             return json.dumps({"name": name, "id": list(docs).index(name)})
         if "/assets/" in cmd[-1]:
-            return b"mismatch" if case == "asset" else list(docs.values())[int(cmd[-1][-1])]
+            return b"mismatch" if case == "asset" else list(docs.values())[int(cmd[-1].split("/")[-1])]
         if "/assets?" in cmd[-1]:
             attached = resumed and "/10/assets" in cmd[-1]
-            return json.dumps([[{"name": name, "id": i} for i, name in enumerate(docs)] if attached else []])
+            return json.dumps([[{"name": name, "id": i} for i, name in enumerate(docs)
+                                if case != "no-attached-sbom" or not name.endswith(".spdx.json")] if attached else []])
         if listing is not None:
             assert cmd[2:] == ["--paginate", "--slurp", "repos/example/repo/releases?per_page=100"]
             return listing()
@@ -560,7 +624,8 @@ def test_ac3_reject_incomplete_or_different_observations(case):
     assert failure.value.code != 0
 
 
-@pytest.mark.parametrize("case", ["valid", "lightweight", "absent", "hash", "text", "input", "changed", "tag", "error"])
+@pytest.mark.parametrize("case", ["valid", "lightweight", "absent", "hash", "text", "input", "changed", "tag", "error",
+                                  "sbom-content", "sbom-coverage"])
 def test_ac4_gate_checks_documents_pending_set_and_peeled_tags(case):
     with pytest.raises((SystemExit, subprocess.CalledProcessError)) as outcome:
         verify(case)
@@ -584,16 +649,21 @@ def test_regression_cab_3022_create_only_qualified_missing_drafts(case):
 
     def api(cmd, input, **kwargs):
         assert cmd[:2] == ["gh", "api"] and cmd[3:] == ["--method", "POST", "--input", "-"]
+        assert "RELEASE_SIGNING_KEY" not in os.environ
         calls.append((cmd[2], json.loads(input)))
         return json.dumps({"id": 11, "draft": True, "tag_name": tag, "target_commitish": R})
 
     changelog = f"# Changelog\n\n## [{VERSION}](compare)\n\nNew notes\n\n## [1.2.2](old)\nOld notes"
-    with patch("subprocess.check_output", api), patch.object(Path, "read_text", return_value=changelog):
-        outputs = execute("release-please", "release", PLAN=preflight["plan"])
-    assert calls[:-1] == ([] if case == "lightweight" else [
-        ("repos/example/repo/git/refs", {"ref": "refs/tags/" + tag, "sha": R})
-    ])
-    assert calls[-1] == ("repos/example/repo/releases", {
+    with patch("subprocess.check_output", api), patch.object(Path, "read_text", return_value=changelog), \
+            patch("subprocess.run") as run:
+        outputs = execute("release-please", "release", PLAN=preflight["plan"], RELEASE_SIGNING_KEY="key")
+    action = "verify" if case == "lightweight" else "sign"
+    env = run.call_args.kwargs["env"]
+    run.assert_called_once_with([sys.executable, "-B", "scripts/ci/release_tag.py", action, tag, R], check=True, env=env)
+    # Only the signing process receives the key.
+    assert env.get("RELEASE_SIGNING_KEY") == ("key" if action == "sign" else None)
+    assert len(calls) == 1
+    assert calls[0] == ("repos/example/repo/releases", {
         "tag_name": tag, "target_commitish": R, "draft": True, "name": tag, "body": "New notes",
     })
     assert outputs == {name + "--" + k: v for k, v in {
@@ -604,10 +674,42 @@ def test_regression_cab_3022_create_only_qualified_missing_drafts(case):
 @pytest.mark.parametrize("notes", ["", "## [1.2.2]\nOld notes", "## [1.2.3]\n\n## [1.2.2]\nOld notes"])
 def test_ac4_no_tag_without_matching_notes(notes):
     preflight, _ = verify("other-merge", "preflight")
-    with patch("subprocess.check_output") as api, patch.object(Path, "read_text", return_value=notes):
+    with patch("subprocess.check_output") as api, patch("subprocess.run") as run, \
+            patch.object(Path, "read_text", return_value=notes):
         with pytest.raises(SystemExit, match="Missing release notes"):
             execute("release-please", "release", PLAN=preflight["plan"])
         api.assert_not_called()
+        run.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["other-merge", "lightweight"])
+def test_regression_no_draft_without_a_signed_tag(case):
+    preflight, _ = verify(case, "preflight")
+    failure = subprocess.CalledProcessError(1, "release_tag.py")
+    with patch("subprocess.check_output") as api, patch("subprocess.run", side_effect=failure), \
+            patch.object(Path, "read_text", return_value=f"## [{VERSION}]\nNotes"):
+        with pytest.raises(subprocess.CalledProcessError):
+            execute("release-please", "release", PLAN=preflight["plan"])
+        api.assert_not_called()
+
+
+def test_regression_every_release_tag_signature_is_verified_before_evidence():
+    steps = JOBS["release-please"]["steps"]
+    signatures = step("release-please", "signatures")
+    assert steps.index(step("release-please", "release")) < steps.index(signatures)
+    assert steps.index(signatures) < steps.index(step("release-please", "verified"))
+    assert "if" not in signatures
+    assert signatures["env"]["TAGS"] == "${{ needs.release-gate.outputs.tags }}"
+    assert JOBS["release-gate"]["outputs"]["tags"] == "${{ needs.resolve-candidate.outputs.tags }}"
+    assert "id-token" not in JOBS["release-please"]["permissions"]
+    assert "/git/refs" not in (WORKFLOWS / "release-please.yml").read_text()
+    for tags, expected in ((json.dumps([TAG, "portal-v1.2.3"]), 0), ("[]", 1), ("", 1)):
+        mock = 'python3() { [[ "$2 $3" == "scripts/ci/release_tag.py verify" && "$5" == "$GITHUB_SHA" ]]; echo "$4"; }\n'
+        result = subprocess.run(["bash", "-eo", "pipefail", "-c", mock + signatures["run"]], text=True,
+                                env={"PATH": os.environ["PATH"], "TAGS": tags, "GITHUB_SHA": R}, capture_output=True)
+        assert (result.returncode != 0) == bool(expected), result.stderr
+        if not expected:
+            assert result.stdout.split() == json.loads(tags)
 
 
 @pytest.mark.parametrize("change", [{"draft": False}, {"target_commitish": "b" * 40},
@@ -615,7 +717,7 @@ def test_ac4_no_tag_without_matching_notes(notes):
 def test_ac4_reject_unexpected_creation_response(change):
     preflight, _ = verify("lightweight", "preflight")
     reply = {"draft": True, "target_commitish": R, "tag_name": TAG, "id": 11, **change}
-    with patch("subprocess.check_output", return_value=json.dumps(reply)), \
+    with patch("subprocess.check_output", return_value=json.dumps(reply)), patch("subprocess.run"), \
             patch.object(Path, "read_text", return_value=f"## [{VERSION}]\nNotes"):
         with pytest.raises(SystemExit, match="Unexpected draft"):
             execute("release-please", "release", PLAN=preflight["plan"])
@@ -631,21 +733,26 @@ def test_replay_creates_and_verifies_both_drafts_at_the_tested_sha():
 
     def api(cmd, input, **kwargs):
         payload = json.loads(input)
-        if cmd[2].endswith("/git/refs"):
-            assert payload["sha"] == R
-            refs.append(payload["ref"])
-            return "{}"
         assert cmd[2].endswith("/releases") and payload["target_commitish"] == R and payload["draft"] is True
         drafts.append(payload["tag_name"])
         return json.dumps(dict(payload, id=tags[payload["tag_name"]]))
 
-    with patch("subprocess.check_output", api), patch.object(Path, "read_text", return_value=f"## [{VERSION}]\nNotes"):
+    def sign(cmd, check, env):
+        assert check and cmd[2:4] == ["scripts/ci/release_tag.py", "sign"] and cmd[5] == R
+        refs.append("refs/tags/" + cmd[4])
+
+    with patch("subprocess.check_output", api), patch("subprocess.run", sign), \
+            patch.object(Path, "read_text", return_value=f"## [{VERSION}]\nNotes"):
         created = execute("release-please", "release", PLAN=plan)
     assert sorted(refs) == sorted("refs/tags/" + tag for tag in tags)
     assert sorted(drafts) == sorted(tags)
     verified, uploads = verify("multiple", "created", created)
     assert verified["stoa-go--tag_name"] == TAG and verified["portal--tag_name"] == "portal-v" + VERSION
-    assert sorted(uploads) == sorted(["release-candidate.json", "release-candidate.txt"] * 2)
+    portal = "portal-v" + VERSION
+    assert sorted(uploads) == sorted(["release-candidate.json", "release-candidate.txt"] * 2 + [
+        TAG + ".source.spdx.json",
+        *(f"{portal}.{kind}.spdx.json" for kind in ("source", "image-amd64", "image-arm64", "image-index")),
+    ])
 
 
 def test_regression_cab_3022_only_verified_pulls_are_marked():
@@ -729,12 +836,15 @@ def test_ac4_release_retry_and_asset_identity():
             verify(case, "created")
     out, uploads = verify("valid", "created")
     assert out["stoa-go--tag_name"] == TAG
-    assert uploads == ["release-candidate.json", "release-candidate.txt"]
+    # SBOMs go first: image promotion refuses a release without the candidate documents.
+    assert uploads == [TAG + ".source.spdx.json", "release-candidate.json", "release-candidate.txt"]
+    assert verify("no-attached-sbom", "created") == (out, [TAG + ".source.spdx.json"])
     assert verify("resume", "created") == (out, [])
     assert verify("partial", "preflight")[0]["create"] == "true"
     combined, attached = verify("partial", "created")
     assert combined["portal--id"] == "11" and combined["stoa-go--id"] == "10"
-    assert attached == uploads
+    assert attached[-2:] == uploads[-2:] and len(attached) == 6
+    assert all(name.startswith("portal-v" + VERSION) for name in attached[:-2])
 
 
 def test_ac5_aggregate_created_and_recovered_releases():

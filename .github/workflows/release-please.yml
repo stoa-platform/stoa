@@ -51,7 +51,7 @@ jobs:
             exit 1
           fi
       - name: Maintain release pull requests
-        uses: googleapis/release-please-action@551209b7dd10cb61b2fbcdce28aa097d1e689759 # v5.0.3
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           token: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           skip-github-release: true
@@ -218,10 +218,25 @@ jobs:
       images: ${{ steps.manifest.outputs.images }}
       json_sha: ${{ steps.manifest.outputs.json_sha }}
       text_sha: ${{ steps.manifest.outputs.text_sha }}
+      sboms: ${{ steps.manifest.outputs.sboms }}
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
       attempt: ${{ github.run_attempt }}
     steps:
       - *checkout
+      - uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          syft-version: 'v1.57.2'
+      # Image scans miss compiled Rust crates and bundled npm packages. The
+      # locked dependencies of every released component come from its sources.
+      - name: Generate the source SBOM of each released component
+        shell: bash
+        env:
+          COMPONENTS: ${{ needs.resolve-candidate.outputs.components }}
+        run: |
+          jq -er 'to_entries[] | "\(.key) \(.value)"' <<< "$COMPONENTS" | while read -r name version; do
+            syft scan "dir:$name" --source-name "$name" --source-version "$version" \
+              -o "spdx-json=$RUNNER_TEMP/source-$name.json"
+          done
       - name: Validate publication indexes and render the demo candidate
         id: manifest
         shell: python
@@ -237,6 +252,7 @@ jobs:
 
           sys.path.insert(0, "scripts/ci")
           from demo_candidate_images import PREFIX, REPOS, manifest
+          from release_sbom import image_sboms, source_sbom
 
           revision = os.environ["REVISION"]
           components = json.loads(os.environ["COMPONENTS"])
@@ -256,6 +272,9 @@ jobs:
               "gh", "api", "--paginate", "--slurp", run + "/artifacts?per_page=100"
           ]))
           artifacts = [a for page in pages for a in page["artifacts"] if a["created_at"] >= start]
+          root = Path(os.environ["RUNNER_TEMP"])
+          sboms = {name: {"source": source_sbom((root / f"source-{name}.json").read_bytes(), name, version)}
+                   for name, version in components.items()}
           refs = {}
           for name in sorted(set(REPOS.values())):
               matches = [a for a in artifacts if a["name"] == "published-" + name]
@@ -267,6 +286,8 @@ jobs:
                   if files != ["evidence/publication.json"]:
                       raise SystemExit(f"Expected one publication proof for {name}")
                   proof = json.loads(archive.read(files[0]))
+                  if name in components:
+                      sboms[name].update(image_sboms(archive, proof, name))
               ref, children = proof["ref"], proof["children"]
               if (proof["revision"] != revision or children.keys() != {"amd64", "arm64"}
                       or not re.fullmatch(re.escape(PREFIX + name) + r"@sha256:[0-9a-f]{64}", ref)
@@ -285,8 +306,16 @@ jobs:
           if not images or len(images.splitlines()) != 9 or len(refs) != 4:
               raise SystemExit("Incomplete demo image block")
           text = "\n".join([f"revision {revision}", *("tag " + tag for tag in tags), images]) + "\n"
-          root = Path(os.environ["RUNNER_TEMP"])
+          hashes = {}
+          for name, version in components.items():
+              tag = f"{name}-v{version}"
+              hashes[tag] = {}
+              for kind, data in sboms[name].items():
+                  filename = f"{tag}.{kind}.spdx.json"
+                  (root / filename).write_bytes(data)
+                  hashes[tag][filename] = hashlib.sha256(data).hexdigest()
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              print(f"sboms={json.dumps(hashes, sort_keys=True)}", file=out)
               for ext, key, content in (("json", "json_sha", json.dumps(candidate, sort_keys=True) + "\n"),
                                         ("txt", "text_sha", text)):
                   data = content.encode()
@@ -294,7 +323,7 @@ jobs:
                   print(f"{key}={hashlib.sha256(data).hexdigest()}", file=out)
               print(f"revision={revision}", file=out)
               print(f"images<<EOF\n{images}\nEOF", file=out)
-      - name: Save both candidate representations
+      - name: Save both candidate representations and the release SBOMs
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.1
         with:
@@ -302,6 +331,7 @@ jobs:
           path: |
             ${{ runner.temp }}/release-candidate.json
             ${{ runner.temp }}/release-candidate.txt
+            ${{ runner.temp }}/*.spdx.json
           if-no-files-found: error
 
   demo-smoke-replay:
@@ -320,6 +350,7 @@ jobs:
     permissions: *read_candidate
     outputs:
       authorized: ${{ steps.gate.outputs.authorized }}
+      tags: ${{ needs.resolve-candidate.outputs.tags }}
     steps:
       - *checkout
       - name: Download the exact candidate used for replay
@@ -388,6 +419,15 @@ jobs:
           text = "\n".join([f"revision {revision}", *("tag " + tag for tag in tags), images]) + "\n"
           check(text.encode() == documents["release-candidate.txt"] and images == meta["images"],
                 "JSON, text and replay input agree")
+          sboms = json.loads(meta["sboms"])
+          required = {f"{k}-v{v}": {f"{k}-v{v}.{kind}.spdx.json" for kind in (
+              "source", *(("image-amd64", "image-arm64", "image-index") if k in refs else ()))}
+                      for k, v in components.items()}
+          check({tag: set(files) for tag, files in sboms.items()} == required, "SBOMs cover every released component")
+          evidence = {tag: {name: (root / name).read_bytes() for name in sorted(files)} for tag, files in sboms.items()}
+          for tag, files in evidence.items():
+              for name, data in files.items():
+                  check(hashlib.sha256(data).hexdigest() == sboms[tag][name], f"{name} SHA-256")
 
           if phase == "gate":
               observed = env["OBSERVED_IMAGES"]
@@ -482,7 +522,9 @@ jobs:
               pages = json.loads(api(f"/{release_id}/assets?per_page=100", "--paginate", "--slurp"))
               check(isinstance(pages, list) and pages and all(isinstance(p, list) for p in pages),
                     f"Complete asset listing for {tag}")
-              for name, data in documents.items():
+              # Attach SBOMs first. Image promotion requires the candidate documents,
+              # so a release with an incomplete SBOM set cannot be promoted.
+              for name, data in {**evidence[tag], **documents}.items():
                   assets = [a for page in pages for a in page if a["name"] == name]
                   if not assets and phase == "preflight":
                       continue
@@ -517,7 +559,8 @@ jobs:
   release-please:
     name: create-releases
     needs: release-gate
-    if: needs.release-gate.result == 'success'
+    if: needs.release-gate.result == 'success' && github.ref == 'refs/heads/main'
+    environment: release-signing  # key and tagger of the signed tags
     # Serialize the final pending-set check and creation across revisions.
     # If a newer queued job displaces maintenance or creation, rerun the original
     # merge run. After partial creation retry failed jobs only to reuse the proof.
@@ -581,9 +624,16 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
           PLAN: ${{ steps.preflight.outputs.plan }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          RELEASE_SIGNING_KEY_TYPE: ${{ vars.RELEASE_SIGNING_KEY_TYPE }}
+          RELEASE_TAGGER_NAME: ${{ vars.RELEASE_TAGGER_NAME }}
+          RELEASE_TAGGER_EMAIL: ${{ vars.RELEASE_TAGGER_EMAIL }}
         run: |
-          import json, os, re, subprocess
+          import json, os, re, subprocess, sys
           from pathlib import Path
+
+          # Only the signing process receives the key, not the GitHub CLI.
+          signing = {"RELEASE_SIGNING_KEY": os.environ.pop("RELEASE_SIGNING_KEY", "")}
 
           def create(path, **payload):
               endpoint = "repos/" + os.environ["GITHUB_REPOSITORY"] + path
@@ -601,8 +651,11 @@ jobs:
               heading, _, notes = (sections[1] if len(sections) > 1 else "").partition("\n")
               if not heading.startswith(f"[{version}]") or not notes.strip():
                   raise SystemExit(f"Missing release notes for {tag}")
-              if not item["tag_exists"]:
-                  create("/git/refs", ref="refs/tags/" + tag, sha=revision)
+              # The refs API only creates lightweight tags. Sign the missing tag, or
+              # accept one already pushed by a maintainer if its signature is valid.
+              action = "verify" if item["tag_exists"] else "sign"
+              subprocess.run([sys.executable, "-B", "scripts/ci/release_tag.py", action, tag, revision],
+                             check=True, env={**os.environ, **(signing if action == "sign" else {})})
               draft = create("/releases", tag_name=tag, target_commitish=revision, draft=True,
                              name=tag, body=notes.strip())
               if (draft["draft"] is not True or draft["tag_name"] != tag or draft["target_commitish"] != revision
@@ -612,6 +665,17 @@ jobs:
                   for key, value in (("release_created", "true"), ("version", version), ("tag_name", tag),
                                      ("id", draft["id"]), ("draft", "true")):
                       print(f"{name}--{key}={value}", file=out)
+
+      - name: Verify the signature of every release tag
+        id: signatures
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGS: ${{ needs.release-gate.outputs.tags }}
+        run: |
+          jq -er '.[]' <<< "$TAGS" | while read -r tag; do
+            python3 -B scripts/ci/release_tag.py verify "$tag" "$GITHUB_SHA"
+          done
 
       - name: Verify created and recovered drafts and attach qualified evidence
         id: verified

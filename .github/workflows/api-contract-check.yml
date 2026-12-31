@@ -9,9 +9,12 @@ name: API Contract Check
 
 on:
   pull_request:
-    branches:
-      - main
     paths:
+      - 'apis/control-plane-api/openapi.json'
+      - 'redocly.yaml'
+      - 'tools/openapi/**'
+      - 'control-plane-api/docs-operations.txt'
+      - 'control-plane-api/generate_openapi.py'
       - 'control-plane-api/openapi-snapshot.json'
       - 'shared/api-types/**'
       - 'shared/package.json'
@@ -30,15 +33,48 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11.18'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
-          node-version: '20'
+          node-version: '22.24.0'
+          package-manager-cache: false
+      # First of all, before any code of the pull request. The rules that decide come
+      # from main, or the pull request could relax them. A new file is not there yet.
+      - name: Lint OpenAPI
+        env:
+          GIT_DIR: ${{ github.workspace }}/.git
+        run: |
+          rules=$(mktemp -d)
+          mkdir -p "$rules/tools/openapi"
+          for file in redocly.yaml tools/openapi/{lint.py,package.json,package-lock.json}; do
+            found=$(git ls-tree origin/main "$file")
+            git cat-file blob "$([ -z "$found" ] && echo HEAD || echo origin/main):$file" > "$rules/$file"
+          done
+          npm ci --prefix "$rules/tools/openapi" --ignore-scripts --no-audit --no-fund
+          cd "$rules" && python3 -I tools/openapi/lint.py HEAD
+      - name: Check documentation download
+        run: |
+          python3 -I control-plane-api/generate_openapi.py --download-only "$RUNNER_TEMP/download.json"
+          cmp "$RUNNER_TEMP/download.json" apis/control-plane-api/openapi.json || {
+            echo "::error::Run cd control-plane-api && python -I generate_openapi.py"
+            exit 1
+          }
+      - name: Test the OpenAPI tools
+        run: |
+          npm ci --prefix tools/openapi --ignore-scripts --no-audit --no-fund
+          python3 -m unittest discover -s tools/openapi/tests
       - name: Install shared deps (lockfile-enforced)
         working-directory: shared
-        run: npm ci
+        run: npm ci --ignore-scripts --no-audit
       - name: Generate types from current spec
         working-directory: shared
-        run: npx openapi-typescript ../control-plane-api/openapi-snapshot.json -o /tmp/generated-check.ts
+        run: node_modules/.bin/openapi-typescript ../control-plane-api/openapi-snapshot.json -o /tmp/generated-check.ts
       - name: Check for drift
         run: |
           if ! diff -q shared/api-types/generated.ts /tmp/generated-check.ts > /dev/null 2>&1; then

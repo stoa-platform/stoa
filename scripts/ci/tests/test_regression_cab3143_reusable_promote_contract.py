@@ -13,7 +13,7 @@ WORKFLOWS = Path(__file__).resolve().parents[3] / ".github/workflows"
 PROMOTE = yaml.safe_load((WORKFLOWS / "reusable-promote.yml").read_text())
 CALL = PROMOTE.get("on", PROMOTE.get(True))["workflow_call"]  # PyYAML parses on as True.
 JOB = PROMOTE["jobs"]["promote"]
-DISPATCH = "peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697"
+DISPATCH = "peter-evans/repository-dispatch@3f40440ec41d4ddbb8d5547227de8c83cd0ca85d"
 
 
 def test_regression_cab3143_workflow_call():

@@ -52,6 +52,7 @@ def test_regression_demo_b5_subscribe_demo_application_returns_key_without_keycl
     subscription.status.value = "active"
 
     mock_sub_repo = MagicMock()
+    mock_sub_repo.lock_api = AsyncMock()
     mock_sub_repo.create = AsyncMock(return_value=subscription)
 
     with (
@@ -72,5 +73,6 @@ def test_regression_demo_b5_subscribe_demo_application_returns_key_without_keycl
     assert data["api_key_prefix"] == "stoa_sk_demo"
     assert data["status"] == "active"
     get_client_by_id.assert_not_awaited()
+    mock_sub_repo.lock_api.assert_awaited_once_with("acme", "demo-api-smoke")
     mock_sub_repo.create.assert_awaited_once()
     mock_db_session.commit.assert_awaited_once()

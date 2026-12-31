@@ -9,23 +9,22 @@ from uuid import UUID
 import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from src.auth.dependencies import User, get_current_user
 from src.database import get_db
 from src.models.subscription import Subscription, SubscriptionStatus
 from src.routers import subscriptions
+from tests.o1_support import local_session
 
 
 @pytest.fixture
 async def sessions() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
-    engine = create_async_engine("sqlite+aiosqlite:///:memory:")
-    try:
-        async with engine.begin() as connection:
+    async for session in local_session("sqlite+aiosqlite:///:memory:"):
+        async with session.begin():
+            connection = await session.connection()
             await connection.run_sync(Subscription.__table__.create)
-        yield async_sessionmaker(engine, expire_on_commit=False)
-    finally:
-        await engine.dispose()
+        yield async_sessionmaker(session.bind, expire_on_commit=False)
 
 
 @pytest.mark.parametrize(

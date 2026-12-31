@@ -116,6 +116,7 @@ async def export_my_logs(
     "/calls/{request_id}",
     response_model=dict,
     summary="Get single log entry by request ID",
+    description="Look up a request in the logs visible to the caller.",
 )
 async def get_log_by_request_id(
     request_id: str,

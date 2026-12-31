@@ -321,11 +321,25 @@ class StoaGatewayAdapter(GatewayAdapterInterface):
         except Exception as e:
             return AdapterResult(success=False, error=str(e))
 
+    async def serves_contract(self, tenant_id: str, name: str) -> bool:
+        """Tell whether the gateway serves a contract. Raise if the answer is not certain.
+
+        Read the list: a 404 on the contract itself could also mean a wrong key or a wrong address.
+        """
+        resp = await self._http.get("/admin/contracts")
+        if resp.status_code != 200 or not isinstance(contracts := resp.json(), list):
+            raise ValueError(f"no list of contracts in the answer, HTTP {resp.status_code}")
+        return any(contract["tenant_id"] == tenant_id and contract["name"] == name for contract in contracts)
+
     async def delete_contract(self, contract_name: str, auth_token: str | None = None) -> AdapterResult:
         """Delete a UAC contract from the gateway.
 
         Deletes the contract and cascades removal of generated routes and tools.
+        contract_name is the tenant:name key. A missing contract counts as deleted, so refuse any other form.
         """
+        tenant_id, _, name = contract_name.partition(":")
+        if not tenant_id or not name:
+            return AdapterResult(success=False, error="delete_contract failed: the key must be tenant:name")
         try:
             path = _contract_path(contract_name)
             resp = await self._write_contract("DELETE", path, path)

@@ -985,6 +985,7 @@ class TestUpsertMcpServer:
 
         existing = MagicMock()
         existing.id = uuid.uuid4()
+        existing.tenant_id = "acme"
         db.execute.return_value = _exec_returning(scalar=existing)
 
         server_data = {
@@ -1145,7 +1146,7 @@ class TestMarkOrphanMcpServers:
         svc = CatalogSyncService(db, git)
 
         # DB has server-a and server-b; only server-b was seen in Git
-        db.execute.return_value = _exec_returning(fetchall=[("server-a",), ("server-b",)])
+        db.execute.return_value = _exec_returning(fetchall=[("server-a", 1), ("server-b", 2)])
 
         seen = {"server-b"}
         count = await svc._mark_orphan_mcp_servers(seen)
@@ -1174,7 +1175,7 @@ class TestMarkOrphanMcpServers:
         git = _make_git()
         svc = CatalogSyncService(db, git)
 
-        db.execute.return_value = _exec_returning(fetchall=[("srv-1",), ("srv-2",)])
+        db.execute.return_value = _exec_returning(fetchall=[("srv-1", 1), ("srv-2", 2)])
         seen = {"srv-1", "srv-2"}
 
         count = await svc._mark_orphan_mcp_servers(seen)

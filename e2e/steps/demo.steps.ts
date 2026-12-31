@@ -61,6 +61,31 @@ async function consoleBearer(page: Page) {
   return `Bearer ${token}`;
 }
 
+async function expectConsoleSessionRefused(page: Page) {
+  const { api_id, path } = demoApi();
+  const { api: apiBase, gateway } = test.info().project.metadata;
+  const authorization = await consoleBearer(page);
+  const sessionCheck = await fetch(new URL('/v1/me', apiBase), {
+    method: 'GET',
+    headers: { authorization },
+    credentials: 'omit',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  await sessionCheck.body?.cancel().catch(() => {});
+  expect(sessionCheck.status).toBe(200);
+  const route = `${gateway}/apis/${api_id}${path}`;
+  const unsubscribed = await fetch(route, {
+    method: 'GET',
+    headers: { authorization },
+    credentials: 'omit',
+    redirect: 'error',
+    signal: AbortSignal.timeout(10_000),
+  });
+  await unsubscribed.body?.cancel().catch(() => {});
+  expect([401, 403]).toContain(unsubscribed.status);
+}
+
 // Observe the console submission, including the instant its response headers arrive.
 async function submit(page: Page, button: Locator, path: string) {
   const url = test.info().project.metadata.api + path;
@@ -208,7 +233,8 @@ When('I validate the draft and deploy it to dev in the console', async ({ page }
   }).toPass({ timeout: 60_000, intervals: [1000] });
 });
 
-When('I prepare an API key application and active subscription for the demo contract', async ({ page }) => {
+When('I subscribe a demo application while the console session alone stays refused by the gateway', async ({ page }) => {
+  await expectConsoleSessionRefused(page);
   const api = demoApi();
   const { tenant_id, api_id, api_name, version } = api;
   const apiBase = test.info().project.metadata.api;
@@ -276,7 +302,9 @@ When('I prepare an API key application and active subscription for the demo cont
 });
 
 Then('I can publish it in the console and receive the authorized echo within ten seconds', async ({ page }) => {
-  const { tenant_id, api_id, gatewayId, path, consoleKey } = demoApi();
+  const api = demoApi();
+  const { tenant_id, api_id, gatewayId, path, consoleKey } = api;
+  delete api.consoleKey;
   if (!consoleKey) throw new Error('Missing subscribed console demo API key');
   await page.getByTestId('api-lifecycle-publish-environment').fill('dev');
   await page.getByTestId('api-lifecycle-publish-gateway').fill(gatewayId);
@@ -309,38 +337,25 @@ Then('I can publish it in the console and receive the authorized echo within ten
     .toMatchObject({ ok: true, service: 'mock-backend', path });
   expect(performance.now()).toBeLessThanOrEqual(deadline);
   await expect(page.getByTestId('api-lifecycle-portal').locator('dd')).toHaveText('published');
+  api.consoleKey = consoleKey;
 });
 
 Then('the unsubscribed console session bearer token is rejected by the gateway', async ({ page }) => {
-  const { api_id, path } = demoApi();
-  const { api: apiBase, gateway } = test.info().project.metadata;
-  const authorization = await consoleBearer(page);
-  const sessionCheck = await fetch(new URL('/v1/me', apiBase), {
-    method: 'GET',
-    headers: { authorization },
-    credentials: 'omit',
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000),
-  });
-  await sessionCheck.body?.cancel().catch(() => {});
-  expect(sessionCheck.status).toBe(200);
-  const route = `${gateway}/apis/${api_id}${path}`;
-  const unsubscribed = await fetch(route, {
-    method: 'GET',
-    headers: { authorization },
-    credentials: 'omit',
-    redirect: 'error',
-    signal: AbortSignal.timeout(10_000),
-  });
-  await unsubscribed.body?.cancel().catch(() => {});
-  expect([401, 403]).toContain(unsubscribed.status);
+  const api = demoApi();
+  const { consoleKey } = api;
+  delete api.consoleKey;
+  await expectConsoleSessionRefused(page);
+  api.consoleKey = consoleKey;
 });
 
 When('a fresh viewer verifies the dev deployment, creates an application and subscribes with a plan requiring no approval', async ({ browser }) => {
   const api = demoApi();
+  const { consoleKey } = api;
+  delete api.consoleKey;
   if (api.api_id !== 'demo-httpbin' || api.api_name !== api.api_id || api.path !== '/get')
     throw new Error('Publication does not match the canonical demo route');
   api.consumer = await consumeDemo(browser, api, page => composeLogin(page, 'viewer', process.env.DEMO_CONSUMER_PASSWORD));
+  api.consoleKey = consoleKey;
 });
 Then("the viewer's one-time key returns HTTP 200 directly and the private reports pass verification", async ({ page }) => {
   const api = demoApi();

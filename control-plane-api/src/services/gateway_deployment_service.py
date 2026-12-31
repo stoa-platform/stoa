@@ -9,7 +9,7 @@ import json
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -39,6 +39,10 @@ REMOVAL_NOT_SUPPORTED = (
     "The agent of this gateway does not remove routes: the gateway may still serve this API. "
     "Upgrade stoa-connect, and the new version will remove it."
 )
+
+
+class RemovalUnavailable(ValueError):
+    """The control plane cannot safely request removal of a route or application."""
 
 
 class EnvoyPrefixConflict(ValueError):
@@ -277,7 +281,10 @@ class GatewayDeploymentService:
         Raises:
             ValueError: If API catalog entry or gateway not found.
         """
-        result = await self.db.execute(select(APICatalog).where(APICatalog.id == api_catalog_id))
+        # Keep the catalog live until the inline push and deployment write commit.
+        result = await self.db.execute(
+            select(APICatalog).where(APICatalog.id == api_catalog_id, APICatalog.deleted_at.is_(None)).with_for_update()
+        )
         api_catalog = result.scalar_one_or_none()
         if not api_catalog:
             raise ValueError("API catalog entry not found")
@@ -390,11 +397,31 @@ class GatewayDeploymentService:
         deployments = await self.deploy_repo.list_by_api(api_catalog_id)
         # Always lock the gateways in the same order.
         deployments.sort(key=lambda deployment: str(deployment.gateway_instance_id))
-        return [
-            deployment
-            for deployment in deployments
-            if deployment.sync_status != DeploymentSyncStatus.DELETING and await self._remove(deployment)
-        ]
+        removed = []
+        for deployment in deployments:
+            gateway = await self.gw_repo.get_by_id(cast(UUID, deployment.gateway_instance_id))
+            if not gateway:
+                raise RemovalUnavailable("Cannot confirm route removal for a missing gateway.")
+            target = gateway_target(gateway)
+            agent = is_agent_managed(
+                wire_value(gateway.source), wire_value(gateway.gateway_type), gateway.deployment_mode, gateway.topology
+            )
+            # Unlike a standalone undeploy, API deletion requires a working removal path now.
+            agent_can_remove = _is_removed_by_agent(gateway) and _removal_warning(gateway) is None
+            if target != "envoy" and not agent_can_remove:
+                native = target == "stoa" and not agent
+                push = (
+                    not agent
+                    and target == wire_value(gateway.gateway_type)
+                    and settings.SYNC_ENGINE_ENABLED
+                    and settings.is_sync_engine_enabled
+                    and bool(deployment.gateway_resource_id)
+                )
+                if not native and not push:
+                    raise RemovalUnavailable("No supported route removal path for this gateway. Verify removal first.")
+            if deployment.sync_status != DeploymentSyncStatus.DELETING and await self._remove(deployment):
+                removed.append(deployment)
+        return removed
 
     async def request_sync(self, deployments: list[GatewayDeployment], tenant_id: str) -> None:
         """Ask the sync engine to handle committed deployments now."""
@@ -409,8 +436,16 @@ class GatewayDeploymentService:
         ID, so only the tombstone tells it to remove the route.
         """
         envoy = await self._envoy_for_retry(deployment)
+        if not envoy:
+            await self.db.refresh(deployment, with_for_update=True)
         gateway = await self.db.get(GatewayInstance, deployment.gateway_instance_id)
-        if not (envoy or deployment.gateway_resource_id or settings.is_sse_enabled or _is_removed_by_agent(gateway)):
+        if not (
+            envoy
+            or deployment.sync_status == DeploymentSyncStatus.SYNCING
+            or deployment.gateway_resource_id
+            or settings.is_sse_enabled
+            or _is_removed_by_agent(gateway)
+        ):
             await self.deploy_repo.delete(deployment)
             return False
         if envoy:
@@ -422,7 +457,9 @@ class GatewayDeploymentService:
         deployment.desired_generation = (deployment.desired_generation or 0) + 1
         await self.deploy_repo.update(deployment)
         if settings.is_sse_enabled:
-            await self._emit_sse_events([deployment], (deployment.desired_state or {}).get("tenant_id", ""))
+            # Fail the transaction if enqueueing fails. The session publishes
+            # only after the outer commit and discards the queue on rollback.
+            self.queue_sse_event(self.db, deployment, (deployment.desired_state or {}).get("tenant_id", ""))
         return True
 
     async def force_sync(self, deployment_id: UUID) -> GatewayDeployment:
@@ -437,6 +474,8 @@ class GatewayDeploymentService:
         envoy = await self._envoy_for_retry(deployment)
         if envoy:
             self._pending_xds(deployment, envoy)
+        else:
+            await self.db.refresh(deployment, with_for_update=True)
         # A retry must not publish again an API that is being removed.
         deployment.sync_error = None
         if deployment.sync_status != DeploymentSyncStatus.DELETING:

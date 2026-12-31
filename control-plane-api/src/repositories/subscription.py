@@ -1,5 +1,6 @@
 """Repository for subscription CRUD operations"""
 
+from contextlib import suppress
 from datetime import datetime, timedelta
 from uuid import UUID
 
@@ -7,10 +8,15 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
+from src.models.catalog import APICatalog
 from src.models.consumer import Consumer
 from src.models.plan import Plan
 from src.models.portal_application import PortalApplication
 from src.models.subscription import Subscription, SubscriptionStatus
+
+
+class SubscriptionConflict(ValueError):
+    """The API or subscription changed while the caller was authorizing access."""
 
 
 class SubscriptionRepository:
@@ -19,8 +25,28 @@ class SubscriptionRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
+    async def lock_api(self, tenant_id: str, api_id: str) -> None:
+        """Serialize entitlement writes with deletion, including UUID references.
+
+        External APIs can have no catalog row. A soft-deleted row must still
+        be selected so a writer waiting behind DELETE sees the tombstone.
+        """
+        identifiers = [APICatalog.api_id == api_id]
+        with suppress(ValueError):
+            identifiers.append(APICatalog.id == UUID(api_id))
+        live = await self.session.scalar(
+            select(APICatalog.deleted_at.is_(None))
+            .where(APICatalog.tenant_id == tenant_id, or_(*identifiers))
+            .order_by(APICatalog.deleted_at.is_(None).desc())
+            .limit(1)
+            .with_for_update()
+        )
+        if live is False:
+            raise SubscriptionConflict("API has been deleted")
+
     async def create(self, subscription: Subscription) -> Subscription:
         """Create a new subscription"""
+        await self.lock_api(str(subscription.tenant_id), str(subscription.api_id))
         self.session.add(subscription)
         await self.session.flush()
         await self.session.refresh(subscription)
@@ -81,6 +107,43 @@ class SubscriptionRepository:
                     Subscription.status == SubscriptionStatus.ACTIVE,
                 )
             )
+        )
+        return result.scalar_one_or_none()
+
+    async def get_by_oauth_client_and_catalog_entry(
+        self, oauth_client_id: str, entry: APICatalog, route_id: str
+    ) -> Subscription | None:
+        """Get the active subscription of an OAuth2 client to one catalog entry, in the tenant of that entry.
+
+        A subscription stores either the slug or the UUID of the entry, so a client can hold
+        both. An expired row must not hide a live one.
+        """
+        # Soft-deleted APIs can still have outstanding subscriptions.
+        others = select(APICatalog.id).where(APICatalog.tenant_id == entry.tenant_id, APICatalog.id != entry.id)
+        catalog_id = str(entry.id)
+        # UUID parsing normalizes the route, but a slug can use either spelling.
+        ambiguous_route = others.where(APICatalog.api_id.in_([route_id, catalog_id])).exists()
+
+        slug_match = Subscription.api_id == entry.api_id
+        try:
+            slug_uuid = UUID(str(entry.api_id))
+        except ValueError:
+            pass
+        else:
+            # A slug that names another API by UUID cannot prove access to this one.
+            slug_match = and_(slug_match, ~others.where(APICatalog.id == slug_uuid).exists())
+
+        result = await self.session.execute(
+            select(Subscription)
+            .where(
+                Subscription.oauth_client_id == oauth_client_id,
+                Subscription.tenant_id == entry.tenant_id,
+                ~ambiguous_route,
+                or_(Subscription.api_id == catalog_id, slug_match),
+                Subscription.status == SubscriptionStatus.ACTIVE,
+            )
+            .order_by(Subscription.expires_at.desc().nulls_first(), Subscription.created_at.desc())
+            .limit(1)
         )
         return result.scalar_one_or_none()
 
@@ -246,11 +309,14 @@ class SubscriptionRepository:
         """List the subscriptions of an API that are active, or that can still become active."""
         open_statuses = (SubscriptionStatus.PENDING, SubscriptionStatus.ACTIVE, SubscriptionStatus.SUSPENDED)
         result = await self.session.execute(
-            select(Subscription).where(
+            select(Subscription)
+            .where(
                 Subscription.tenant_id == tenant_id,
                 Subscription.api_id.in_(api_ids),
                 Subscription.status.in_(open_statuses),
             )
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return list(result.scalars().all())
 
@@ -262,6 +328,15 @@ class SubscriptionRepository:
         actor_id: str | None = None,
     ) -> Subscription:
         """Update subscription status"""
+        if new_status == SubscriptionStatus.ACTIVE:
+            await self.lock_api(str(subscription.tenant_id), str(subscription.api_id))
+            expected = subscription.status
+            await self.session.refresh(subscription, with_for_update=True)
+            if subscription.status != expected or expected not in (
+                SubscriptionStatus.PENDING,
+                SubscriptionStatus.SUSPENDED,
+            ):
+                raise SubscriptionConflict("Subscription is no longer eligible for activation")
         subscription.status = new_status
         subscription.updated_at = datetime.utcnow()
 

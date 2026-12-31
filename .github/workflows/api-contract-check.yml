@@ -1,28 +1,19 @@
-# =============================================================================
-# API Contract Drift Detection
-# =============================================================================
-# Verifies shared/api-types/generated.ts matches control-plane-api/openapi-snapshot.json
-# Fails if types are out of sync (regenerate: cd shared && npm run generate:api-types)
-# =============================================================================
-
 name: API Contract Check
 
 on:
   pull_request:
     paths:
+      - 'control-plane-api/**'
       - 'apis/control-plane-api/openapi.json'
+      - 'shared/api-types/**'
+      - 'shared/package*.json'
       - 'redocly.yaml'
       - 'tools/openapi/**'
-      - 'control-plane-api/docs-operations.txt'
-      - 'control-plane-api/generate_openapi.py'
-      - 'control-plane-api/openapi-snapshot.json'
-      - 'shared/api-types/**'
-      - 'shared/package.json'
       - '.github/workflows/api-contract-check.yml'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: api-contract-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -31,19 +22,20 @@ jobs:
   check-drift:
     name: API Type Drift
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: '3.11.18'
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22.24.0'
           package-manager-cache: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11.18'
       # First of all, before any code of the pull request. The rules that decide come
       # from main, or the pull request could relax them. A new file is not there yet.
       - name: Lint OpenAPI
@@ -52,40 +44,50 @@ jobs:
         run: |
           rules=$(mktemp -d)
           mkdir -p "$rules/tools/openapi"
-          for file in redocly.yaml tools/openapi/{lint.py,package.json,package-lock.json}; do
+          for file in redocly.yaml tools/openapi/{lint.py,breaking.py,install-oasdiff.sh,package.json,package-lock.json}; do
             found=$(git ls-tree origin/main "$file")
             git cat-file blob "$([ -z "$found" ] && echo HEAD || echo origin/main):$file" > "$rules/$file"
           done
+          echo "OPENAPI_RULES=$rules" >> "$GITHUB_ENV"
           npm ci --prefix "$rules/tools/openapi" --ignore-scripts --no-audit --no-fund
           cd "$rules" && python3 -I tools/openapi/lint.py HEAD
-      - name: Check documentation download
+      - name: Check breaking changes
+        env:
+          GIT_DIR: ${{ github.workspace }}/.git
         run: |
-          python3 -I control-plane-api/generate_openapi.py --download-only "$RUNNER_TEMP/download.json"
-          cmp "$RUNNER_TEMP/download.json" apis/control-plane-api/openapi.json || {
-            echo "::error::Run cd control-plane-api && python -I generate_openapi.py"
-            exit 1
-          }
+          cd "${OPENAPI_RULES:?}"
+          bash tools/openapi/install-oasdiff.sh "$PWD"
+          PATH="$PWD:$PATH" python3 -m tools.openapi.breaking HEAD
       - name: Test the OpenAPI tools
         run: |
           npm ci --prefix tools/openapi --ignore-scripts --no-audit --no-fund
-          python3 -m unittest discover -s tools/openapi/tests
-      - name: Install shared deps (lockfile-enforced)
+          bash tools/openapi/install-oasdiff.sh "$RUNNER_TEMP"
+          PATH="$RUNNER_TEMP:$PATH" python3 -m unittest discover -s tools/openapi/tests
+      - name: Verify generated types
         working-directory: shared
-        run: npm ci --ignore-scripts --no-audit
-      - name: Generate types from current spec
-        working-directory: shared
-        run: node_modules/.bin/openapi-typescript ../control-plane-api/openapi-snapshot.json -o /tmp/generated-check.ts
-      - name: Check for drift
         run: |
-          if ! diff -q shared/api-types/generated.ts /tmp/generated-check.ts > /dev/null 2>&1; then
-            echo "::error::API types are out of sync with openapi-snapshot.json"
-            echo ""
-            echo "The generated types in shared/api-types/generated.ts do not match"
-            echo "the current OpenAPI spec in control-plane-api/openapi-snapshot.json."
-            echo ""
-            echo "To fix: cd shared && npm run generate:api-types && git add api-types/"
-            echo ""
-            diff shared/api-types/generated.ts /tmp/generated-check.ts | head -50
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/openapi-typescript ../control-plane-api/openapi-snapshot.json -o api-types/generated.ts --check
+
+  snapshot:
+    name: OpenAPI regeneration
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.11.18'
+      - name: Regenerate both contracts from code
+        working-directory: control-plane-api
+        run: |
+          python -m pip install --only-binary=:all: --require-hashes -r requirements-lock.txt
+          git ls-files --error-unmatch openapi-snapshot.json ../apis/control-plane-api/openapi.json
+          python -I generate_openapi.py
+          git diff --exit-code -- openapi-snapshot.json ../apis/control-plane-api/openapi.json || {
+            echo "::error::Run cd control-plane-api && python -I generate_openapi.py"
             exit 1
-          fi
-          echo "API types are in sync."
+          }

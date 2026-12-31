@@ -127,6 +127,7 @@ mod tests {
         use crate::auth::claims::RealmAccess;
         Claims {
             acr: None,
+            auth_time: None,
             amr: None,
             sub: "user-1".to_string(),
             exp: chrono::Utc::now().timestamp() + 3600,

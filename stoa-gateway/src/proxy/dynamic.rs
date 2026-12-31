@@ -3355,6 +3355,7 @@ mod tests {
                 given_name: None,
                 family_name: None,
                 acr: None,
+                auth_time: None,
                 amr: None,
                 legacy_tenant: None,
                 tenant: None,

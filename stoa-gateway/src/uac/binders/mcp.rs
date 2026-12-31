@@ -211,6 +211,7 @@ impl McpBinder {
                         required: vec![],
                     });
 
+                let llm = endpoint.llm.as_ref();
                 let tool = DynamicTool::new(
                     &tool_name,
                     &description,
@@ -225,6 +226,10 @@ impl McpBinder {
                         .llm
                         .as_ref()
                         .is_some_and(|llm| llm.requires_human_approval),
+                )
+                .with_step_up(
+                    llm.and_then(|l| l.required_acr.clone()),
+                    llm.and_then(|l| l.max_auth_age_secs),
                 )
                 .with_annotations(ToolAnnotations::from_action(action))
                 .with_credential_store(self.credential_store.clone())
@@ -361,6 +366,8 @@ mod tests {
             side_effects: EndpointSideEffects::Read,
             safe_for_agents: true,
             requires_human_approval: false,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!({}),
                 expected_output_contains: None,
@@ -398,6 +405,8 @@ mod tests {
             side_effects: EndpointSideEffects::Destructive,
             safe_for_agents: false,
             requires_human_approval: true,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!({ "id": "pay-123" }),
                 expected_output_contains: None,
@@ -592,6 +601,8 @@ mod tests {
             side_effects: EndpointSideEffects::Read,
             safe_for_agents: true,
             requires_human_approval: false,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!({}),
                 expected_output_contains: None,
@@ -713,6 +724,8 @@ mod tests {
             side_effects: EndpointSideEffects::Read,
             safe_for_agents: true,
             requires_human_approval: false,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!({}),
                 expected_output_contains: None,

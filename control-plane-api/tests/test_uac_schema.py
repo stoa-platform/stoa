@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from src.adapters.stoa.mappers import map_uac_to_stoa_contract
 from src.schemas.uac import (
     CLASSIFICATION_POLICIES,
     UacClassification,
@@ -91,6 +92,17 @@ class TestUacEndpointSpec:
         assert ep.llm.side_effects == UacEndpointSideEffects.READ
         assert ep.llm.examples[0].input == {"verbose": False}
         assert ep.llm.examples[0].expected_output_contains == {"status": "ok"}
+
+        data = ep.model_dump(mode="json")
+        assert "required_acr" not in data["llm"] and "max_auth_age_secs" not in data["llm"]
+        data["llm"].update(required_acr="urn:test:2", max_auth_age_secs=0)
+        endpoint = UacEndpointSpec.model_validate(data).model_dump(mode="json")
+        assert map_uac_to_stoa_contract({"endpoints": [endpoint]})["endpoints"][0]["llm"] == data["llm"]
+        invalid = {"required_acr": ("", "a b", '"', "\\", "a\n", "é"), "max_auth_age_secs": (-1, 2**64, 1.5, True, "1")}
+        for field, values in invalid.items():
+            for value in values:
+                with pytest.raises(ValidationError):
+                    ep.llm.model_validate({**data["llm"], field: value})
 
     def test_endpoint_llm_missing_examples_rejected(self):
         with pytest.raises(ValidationError):

@@ -202,6 +202,10 @@ impl Tool for ComposedTool {
                     ))
                 })?;
 
+            if tool.step_up() != (None, None) {
+                return Err(ToolError::PermissionDenied("Step-up required".into()));
+            }
+
             // Resolve inputs for this step
             let step_args = if step.input_mapping.is_empty() {
                 // If no mapping, pass initial args

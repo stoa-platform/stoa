@@ -113,6 +113,10 @@ fn uac_v1_round_trip_preserves_the_wire_format() {
     draft["endpoints"] = json!([]);
     let llm = llm_contract();
     let mut cases = vec![minimal, contract(), draft.clone(), llm.clone()];
+    let mut protected = contract();
+    protected["endpoints"][0]["llm"]["required_acr"] = json!("urn:acr:2");
+    protected["endpoints"][0]["llm"]["max_auth_age_secs"] = json!(u64::MAX);
+    cases.push(protected);
     for mut input in [draft, llm] {
         input.as_object_mut().unwrap().remove("endpoints");
         cases.push(input);
@@ -151,6 +155,14 @@ fn uac_v1_rejects_malformed_contracts() {
         if let Ok(spec) = serde_json::from_value::<UacContractSpec>(input) {
             assert!(!spec.validate().is_empty(), "{pointer}");
         }
+    }
+
+    for acr in ["", "a b", "a\n", "é", "\\", "\""] {
+        let mut input = contract();
+        input["endpoints"][0]["llm"]["required_acr"] = json!(acr);
+        assert!(!validator.is_valid(&input));
+        let spec: UacContractSpec = serde_json::from_value(input).unwrap();
+        assert!(!spec.validate().is_empty());
     }
 
     let mut missing = contract();

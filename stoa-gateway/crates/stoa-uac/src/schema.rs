@@ -37,6 +37,11 @@ pub struct EndpointLlmExample {
     pub expected_output_contains: Option<Value>,
 }
 
+/// One visible ASCII token safe inside the quoted acr_values challenge.
+pub fn valid_acr(acr: &str) -> bool {
+    !acr.is_empty() && !acr.contains(['"', '\\']) && acr.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// LLM-facing metadata for a UAC endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EndpointLlm {
@@ -52,6 +57,10 @@ pub struct EndpointLlm {
     pub safe_for_agents: bool,
     /// Whether a human approval step is required before invocation
     pub requires_human_approval: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_acr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_auth_age_secs: Option<u64>,
     /// Example inputs for MCP clients and smoke validation
     pub examples: Vec<EndpointLlmExample>,
 }
@@ -406,6 +415,9 @@ impl UacContractSpec {
                 errors.push(format!("endpoints[{}].backend_url must not be empty", i));
             }
             if let Some(llm) = &ep.llm {
+                if llm.required_acr.as_deref().is_some_and(|v| !valid_acr(v)) {
+                    errors.push(format!("endpoints[{i}].llm.required_acr is invalid"));
+                }
                 if llm.summary.is_empty() {
                     errors.push(format!("endpoints[{}].llm.summary must not be empty", i));
                 }
@@ -905,6 +917,8 @@ mod tests {
                 side_effects: EndpointSideEffects::Read,
                 safe_for_agents: true,
                 requires_human_approval: false,
+                required_acr: None,
+                max_auth_age_secs: None,
                 examples: vec![EndpointLlmExample {
                     input: serde_json::json!({"verbose": false}),
                     expected_output_contains: Some(serde_json::json!({"status": "ok"})),
@@ -936,6 +950,8 @@ mod tests {
             side_effects: EndpointSideEffects::Read,
             safe_for_agents: true,
             requires_human_approval: false,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![sample_llm_example()],
         });
         spec.endpoints[1].llm = Some(EndpointLlm {
@@ -945,6 +961,8 @@ mod tests {
             side_effects: EndpointSideEffects::Read,
             safe_for_agents: true,
             requires_human_approval: false,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![sample_llm_example()],
         });
 
@@ -962,6 +980,8 @@ mod tests {
             side_effects: EndpointSideEffects::Destructive,
             safe_for_agents: false,
             requires_human_approval: false,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![sample_llm_example()],
         });
 
@@ -981,6 +1001,8 @@ mod tests {
             side_effects: EndpointSideEffects::Read,
             safe_for_agents: true,
             requires_human_approval: false,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![],
         });
 
@@ -1000,6 +1022,8 @@ mod tests {
             side_effects: EndpointSideEffects::Read,
             safe_for_agents: true,
             requires_human_approval: false,
+            required_acr: None,
+            max_auth_age_secs: None,
             examples: vec![EndpointLlmExample {
                 input: serde_json::json!("pay_123"),
                 expected_output_contains: None,

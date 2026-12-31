@@ -31,6 +31,10 @@ where
     )
 }
 
+fn deserialize_auth_time<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<i64>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?.as_i64())
+}
+
 /// Decode a present tenant claim from a string or a singleton array.
 fn deserialize_tenant<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
@@ -77,6 +81,9 @@ pub struct Claims {
     /// Issuer-assigned authentication assurance (validated by admin gates).
     #[serde(default)]
     pub acr: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_auth_time")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_time: Option<i64>,
     #[serde(default)]
     pub amr: Option<Vec<String>>,
 
@@ -449,6 +456,7 @@ mod tests {
     fn sample_claims() -> Claims {
         Claims {
             acr: None,
+            auth_time: None,
             amr: None,
             sub: "user-123".to_string(),
             exp: chrono::Utc::now().timestamp() + 3600,

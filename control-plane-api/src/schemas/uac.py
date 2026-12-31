@@ -77,6 +77,8 @@ class UacEndpointLlmSpec(BaseModel):
     requires_human_approval: bool = Field(
         ..., description="Whether a human approval step is required before invocation"
     )
+    required_acr: str | None = Field(None, pattern=r"^[!#-\x5B\x5D-~]+$", exclude_if=lambda v: v is None)
+    max_auth_age_secs: int | None = Field(None, strict=True, ge=0, le=2**64 - 1, exclude_if=lambda v: v is None)
     examples: list[UacEndpointLlmExample] = Field(
         ..., min_length=1, description="Example inputs for MCP clients and smoke validation"
     )

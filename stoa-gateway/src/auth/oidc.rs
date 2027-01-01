@@ -30,7 +30,8 @@ pub enum OidcError {
     #[error("Key not found: {kid}")]
     KeyNotFound { kid: String },
 
-    #[error("Invalid issuer: expected {expected}, got {actual}")]
+    /// The message omits both values: callers may receive it. They are logged instead.
+    #[error("OIDC discovery issuer mismatch")]
     InvalidIssuer { expected: String, actual: String },
 
     #[error("HTTP error: {0}")]
@@ -202,7 +203,7 @@ pub struct OidcProviderConfig {
     /// When set, backend HTTP calls use this base URL instead of the issuer_url host.
     /// This bypasses hairpin NAT on OVH MKS where pods cannot reach the cluster LB.
     /// Example: "http://keycloak.stoa-system.svc.cluster.local"
-    /// JWT issuer validation still uses issuer_url (external canonical URL).
+    /// The discovery document and JWTs must still declare issuer_url exactly.
     pub internal_base_url: Option<String>,
 }
 
@@ -328,15 +329,18 @@ impl OidcProvider {
             .await
             .map_err(|e| OidcError::ConfigFetchError(e.to_string()))?;
 
-        // Validate issuer (scheme-agnostic: internal discovery returns http://
-        // while the canonical issuer_url uses https://)
-        let normalize = |u: &str| u.replace("https://", "").replace("http://", "");
-        if normalize(&config.issuer) != normalize(&self.config.issuer_url) {
+        // OIDC Discovery 1.0 §4.3: the issuer must match exactly, even over an internal
+        // transport URL. Refuse before caching, so that the next call discovers again.
+        if config.issuer != self.config.issuer_url {
             warn!(
                 expected = %self.config.issuer_url,
-                actual = %config.issuer,
-                "Issuer mismatch in OIDC config"
+                actual = ?config.issuer,
+                "Issuer mismatch in OIDC config; document rejected"
             );
+            return Err(OidcError::InvalidIssuer {
+                expected: self.config.issuer_url.clone(),
+                actual: config.issuer,
+            });
         }
 
         let config = Arc::new(config);
@@ -609,6 +613,98 @@ mod tests {
             .await
             .expect("valid signed token");
         assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    }
+
+    const CANONICAL_ISSUER: &str = "https://issuer.example/realms/stoa";
+
+    /// A provider using `server` for transport while expecting the canonical issuer.
+    fn internal_transport_provider(server: &wiremock::MockServer) -> Arc<OidcProvider> {
+        Arc::new(OidcProvider::new(OidcProviderConfig {
+            issuer_url: CANONICAL_ISSUER.into(),
+            internal_base_url: Some(server.uri()),
+            ..OidcProviderConfig::default()
+        }))
+    }
+
+    /// Serve a discovery document declaring `issuer`, and its keys.
+    async fn serve_issuer(server: &wiremock::MockServer, issuer: &str) {
+        use wiremock::{matchers::path, Mock, ResponseTemplate};
+        server.reset().await;
+        Mock::given(path("/realms/stoa/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": issuer, "authorization_endpoint": "https://issuer.example/auth",
+                "token_endpoint": "https://issuer.example/token",
+                "jwks_uri": "https://issuer.example/jwks"
+            })))
+            .mount(server)
+            .await;
+        Mock::given(path("/jwks"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "keys": [{"kty":"RSA", "kid":"test-key", "use":"sig", "alg":"RS256",
+                          "n":TEST_N, "e":"AQAB"}]
+            })))
+            .mount(server)
+            .await;
+    }
+
+    /// Count (discovery, key) requests since the last reset.
+    async fn request_counts(server: &wiremock::MockServer) -> (usize, usize) {
+        let requests = server.received_requests().await.unwrap();
+        let keys = requests.iter().filter(|r| r.url.path() == "/jwks").count();
+        (requests.len() - keys, keys)
+    }
+
+    #[tokio::test]
+    async fn regression_oidc_discovery_rejects_issuer_mismatch() {
+        use crate::control_plane::tool_proxy::tests::capture_logs;
+
+        for (difference, issuer) in [
+            ("scheme", "http://issuer.example/realms/stoa"),
+            ("path", "https://issuer.example/realms/other"),
+            ("case", "https://issuer.example/realms/Stoa"),
+            ("trailing slash", "https://issuer.example/realms/stoa/"),
+        ] {
+            let server = wiremock::MockServer::start().await;
+            let provider = internal_transport_provider(&server);
+            serve_issuer(&server, issuer).await;
+
+            // The second attempt proves that neither document nor failure is cached.
+            for attempt in 1..=2 {
+                let (result, logs) = capture_logs(provider.get_jwks()).await;
+                let err = result.expect_err(difference);
+                assert!(
+                    matches!(&err, OidcError::InvalidIssuer { expected, actual }
+                        if expected == CANONICAL_ISSUER && actual == issuer),
+                    "{difference}: {err:?}"
+                );
+                assert!(!err.to_string().contains("issuer.example"), "{err}");
+                assert!(logs.contains("Issuer mismatch"), "{difference}: {logs}");
+                assert!(logs.contains(CANONICAL_ISSUER) && logs.contains(issuer));
+                assert_eq!(request_counts(&server).await, (attempt, 0), "{difference}");
+            }
+
+            // Once corrected, the next request discovers again and fetches the keys.
+            serve_issuer(&server, CANONICAL_ISSUER).await;
+            provider.get_key("test-key").await.expect(difference);
+            assert_eq!(request_counts(&server).await, (1, 1), "{difference}");
+        }
+    }
+
+    #[tokio::test]
+    async fn regression_oidc_issuer_mismatch_keeps_validated_keys() {
+        let server = wiremock::MockServer::start().await;
+        let provider = internal_transport_provider(&server);
+        serve_issuer(&server, CANONICAL_ISSUER).await;
+        provider.get_key("test-key").await.expect("cache keys");
+
+        serve_issuer(&server, "https://other.example/realms/stoa").await;
+        provider.oidc_config_cache.invalidate_all();
+        assert!(matches!(
+            provider.get_config().await,
+            Err(OidcError::InvalidIssuer { .. })
+        ));
+        provider.get_key("test-key").await.expect("cached keys");
+        assert_eq!(request_counts(&server).await, (1, 0));
     }
 
     #[test]

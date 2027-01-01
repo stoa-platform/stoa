@@ -38,6 +38,17 @@ metadata_url() {
   echo "${scheme}://${host}/.well-known/oauth-authorization-server${rest#"$host"}"
 }
 
+# RFC 8414 section 3.3: compare the decoded JSON strings inside Python, because
+# $(...) strips trailing newlines. Any missing, empty or invalid value fails.
+issuer_matches() {
+  python3 -c '
+import json, sys
+advertised = json.loads(sys.argv[1])["authorization_servers"][0]
+issuer = json.loads(sys.argv[2])["issuer"]
+sys.exit(not (isinstance(issuer, str) and issuer and issuer == advertised))
+' "$1" "$2" 2>/dev/null
+}
+
 echo "═══════════════════════════════════════════"
 echo "MCP OAuth 2.1 Flow Verification"
 echo "Gateway: ${GATEWAY_URL}"
@@ -165,9 +176,9 @@ if [ -n "$AUTH_SERVER" ]; then
   PKCE=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(','.join(d.get('code_challenge_methods_supported',[])))" 2>/dev/null || echo "")
 
   # RFC 8414 section 3.3: metadata from a different issuer must not be used, so
-  # stop before any request to the endpoints it names.
-  ISSUER=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('issuer',''))" 2>/dev/null || echo "")
-  if [ "$ISSUER" = "$AUTH_SERVER" ]; then
+  # stop before any request to the endpoints it names. ISSUER is for display only.
+  ISSUER=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(json.dumps(d.get('issuer','')))" 2>/dev/null || echo "")
+  if issuer_matches "$PRM" "$ASM"; then
     pass "issuer → ${ISSUER} (matches authorization_servers)"
   else
     fail "issuer → ${ISSUER} (expected ${AUTH_SERVER})"

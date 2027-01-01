@@ -6,8 +6,9 @@ import os
 import subprocess
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / "stoa-gateway/tests/e2e/test-mcp-oauth-flow.sh"
+import pytest
+
+SCRIPT = Path(__file__).resolve().with_name("test-mcp-oauth-flow.sh")
 ISSUER = "https://auth.example.test/realms/stoa"
 ENDPOINTS = {f"https://auth.example.test/{name}" for name in ("register", "authorize", "token")}
 
@@ -28,7 +29,9 @@ esac
 """
 
 
-def run_flow(tmp_path: Path, returned: str) -> tuple[subprocess.CompletedProcess[str], set[str]]:
+def run_flow(
+    tmp_path: Path, returned: str, advertised: str = ISSUER
+) -> tuple[subprocess.CompletedProcess[str], set[str]]:
     curl = tmp_path / "curl"
     curl.write_text(FAKE_CURL)
     curl.chmod(0o755)
@@ -37,7 +40,7 @@ def run_flow(tmp_path: Path, returned: str) -> tuple[subprocess.CompletedProcess
         **os.environ,
         "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
         "CURL_LOG": str(log),
-        "ADVERTISED": ISSUER,
+        "ADVERTISED": advertised,
         "RETURNED": returned,
     }
     result = subprocess.run(
@@ -47,8 +50,21 @@ def run_flow(tmp_path: Path, returned: str) -> tuple[subprocess.CompletedProcess
     return result, set(log.read_text().splitlines())
 
 
-def test_regression_issuer_mismatch_stops_before_any_endpoint_call(tmp_path: Path) -> None:
-    result, urls = run_flow(tmp_path, "https://other.example.test/realms/stoa")
+# Values are inserted into JSON strings, so "\\n" is a JSON newline escape.
+@pytest.mark.parametrize(
+    ("returned", "advertised"),
+    [
+        pytest.param("https://other.example.test/realms/stoa", ISSUER, id="other-host"),
+        pytest.param(f"{ISSUER}/", ISSUER, id="trailing-slash"),
+        pytest.param("", ISSUER, id="empty"),
+        pytest.param(f"{ISSUER}\\n", ISSUER, id="returned-trailing-newline"),
+        pytest.param(ISSUER, f"{ISSUER}\\n", id="advertised-trailing-newline"),
+    ],
+)
+def test_regression_issuer_mismatch_stops_before_any_endpoint_call(
+    tmp_path: Path, returned: str, advertised: str
+) -> None:
+    result, urls = run_flow(tmp_path, returned, advertised)
 
     assert result.returncode == 1
     assert "Issuer mismatch" in result.stdout

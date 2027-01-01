@@ -9,7 +9,8 @@ use tokio::net::{TcpListener as AsyncTcpListener, TcpStream};
 use tokio::process::Command;
 use tokio::time::timeout;
 
-const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+// The probe itself waits three seconds. Leave room for process startup on a busy host.
+const TEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 fn listen() -> (AsyncTcpListener, u16) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -31,7 +32,7 @@ fn gateway() -> Command {
 async fn run_gateway(command: &mut Command) -> Output {
     timeout(TEST_TIMEOUT, command.output())
         .await
-        .expect("gateway did not exit within five seconds")
+        .expect("gateway did not exit in time")
         .unwrap()
 }
 

@@ -12,7 +12,7 @@ function validAddress(value: string) {
   if (value.length > 500 || !/^https?:\/\/[^/]/i.test(value) || /[\s\\]/.test(value)) return false;
   try {
     const url = new URL(value);
-    return !value.split('/')[2].includes('@') && !url.username && !url.password;
+    return !/^https?:\/\/[^/?#]*@/i.test(value) && !url.username && !url.password;
   } catch {
     return false;
   }

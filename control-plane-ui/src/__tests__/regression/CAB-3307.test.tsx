@@ -143,7 +143,8 @@ it('registers via HTTP without sending blank optional values', async () => {
   const submit = register(created);
   change('name', ' link ');
   change('tenant_id', '  ');
-  const base_url = 'http://agent.example.org';
+  change('target_gateway_url', '  ');
+  const base_url = 'http://agent.example.org?tag=a@b';
   change('base_url', base_url);
   submit();
   await waitFor(() => expect(created).toHaveBeenCalledOnce());

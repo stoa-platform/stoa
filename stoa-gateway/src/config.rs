@@ -54,6 +54,16 @@ pub struct Config {
     #[serde(default = "default_host")]
     pub host: String,
 
+    /// MCP Idempotency-Key requires an explicit store.
+    #[serde(default)]
+    pub idempotency_store: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub idempotency_database_url: Option<Redacted<String>>,
+    #[serde(default)]
+    pub idempotency_ca_file: Option<PathBuf>,
+    #[serde(default = "default_idempotency_retention_secs")]
+    pub idempotency_retention_secs: u64,
+
     /// Signed-policy server ID for a gateway serving a single MCP catalog.
     /// Env: STOA_MCP_SERVER_ID.
     #[serde(default)]
@@ -1236,6 +1246,13 @@ impl fmt::Debug for Config {
             .field("keycloak_url", &self.keycloak_url)
             .field("mcp_audience", &self.mcp_audience)
             .field("mcp_anonymous_handshake", &self.mcp_anonymous_handshake)
+            .field("idempotency_store", &self.idempotency_store)
+            .field("idempotency_database_url", &self.idempotency_database_url)
+            .field("idempotency_ca_file", &self.idempotency_ca_file)
+            .field(
+                "idempotency_retention_secs",
+                &self.idempotency_retention_secs,
+            )
             .field("mcp_server_id", &self.mcp_server_id)
             .field("keycloak_client_key_path", &self.keycloak_client_key_path)
             .field("keycloak_client_key_id", &self.keycloak_client_key_id)

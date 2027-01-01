@@ -42,6 +42,11 @@ The platform uses `BASE_DOMAIN` as the single source of truth for all URLs. Envi
 | `METERING_ENABLED` | Enable Kafka metering | `true` |
 | `K8S_WATCHER_ENABLED` | Enable CRD watcher | `false` |
 
+See [MCP tool call idempotency](../stoa-gateway/docs/mcp-idempotency.md) for
+`STOA_IDEMPOTENCY_STORE`, `STOA_IDEMPOTENCY_DATABASE_URL`,
+`STOA_IDEMPOTENCY_CA_FILE` and `STOA_IDEMPOTENCY_RETENTION_SECS`.
+Keyed calls return 503 until a store is configured.
+
 ### Tool Registration (CRD)
 
 ```yaml

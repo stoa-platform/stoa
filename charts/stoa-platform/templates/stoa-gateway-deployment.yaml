@@ -1,4 +1,19 @@
 {{- if .Values.stoaGateway.enabled }}
+{{- /* Older releases have no idempotency defaults under --reuse-values. */}}
+{{- $idem := mergeOverwrite (dict "store" "" "retentionSecs" 86400 "databaseUrlSecretRef" (dict)) (.Values.stoaGateway.idempotency | default dict) }}
+{{- if not (has $idem.store (list "" "memory" "postgres")) }}
+  {{- fail "stoaGateway.idempotency.store must be empty, memory or postgres" }}
+{{- end }}
+{{- if and (eq $idem.store "memory") (or (ne (int .Values.stoaGateway.replicas) 1) (and .Values.autoscaling .Values.autoscaling.enabled)) }}
+  {{- fail "memory idempotency requires one replica and disabled autoscaling" }}
+{{- end }}
+{{- if and (ne $idem.store "postgres") (or $idem.databaseUrlSecretRef $idem.caSecretRef) }}
+  {{- fail "idempotency Secret references require postgres" }}
+{{- end }}
+{{- $secs := $idem.retentionSecs }}
+{{- if or (not (has (typeOf $secs) (list "int" "int64" "float64" "json.Number"))) (ne (float64 $secs) (float64 (int $secs))) (lt (int $secs) 600) (gt (int $secs) 2592000) }}
+  {{- fail "idempotency.retentionSecs must be an integer between 600 and 2592000" }}
+{{- end }}
 {{- $spool := .Values.stoaGateway.auditSpool }}
 ---
 apiVersion: apps/v1
@@ -52,6 +67,24 @@ spec:
               containerPort: 8080
               protocol: TCP
           env:
+            {{- if $idem.store }}
+            - name: STOA_IDEMPOTENCY_STORE
+              value: {{ $idem.store | quote }}
+            - name: STOA_IDEMPOTENCY_RETENTION_SECS
+              value: {{ $secs | int | quote }}
+            {{- end }}
+            {{- if eq $idem.store "postgres" }}
+            {{- $ref := $idem.databaseUrlSecretRef | default dict }}
+            - name: STOA_IDEMPOTENCY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "idempotency.databaseUrlSecretRef.name is required" $ref.name | quote }}
+                  key: {{ required "idempotency.databaseUrlSecretRef.key is required" $ref.key | quote }}
+            {{- end }}
+            {{- if $idem.caSecretRef }}
+            - name: STOA_IDEMPOTENCY_CA_FILE
+              value: /etc/stoa/idempotency/ca.crt
+            {{- end }}
             - name: STOA_PORT
               value: "8080"
             - name: STOA_HOST
@@ -201,6 +234,11 @@ spec:
             seccompProfile:
               type: RuntimeDefault
           volumeMounts:
+            {{- if $idem.caSecretRef }}
+            - name: idempotency-ca
+              mountPath: /etc/stoa/idempotency
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             - name: audit-spool
@@ -214,6 +252,14 @@ spec:
         runAsNonRoot: true
         fsGroup: 1000
       volumes:
+        {{- with $idem.caSecretRef }}
+        - name: idempotency-ca
+          secret:
+            secretName: {{ required "idempotency.caSecretRef.name is required" .name | quote }}
+            items:
+              - key: {{ required "idempotency.caSecretRef.key is required" .key | quote }}
+                path: ca.crt
+        {{- end }}
         - name: tmp
           emptyDir: {}
         {{- if not $spool.persistence.enabled }}

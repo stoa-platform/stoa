@@ -65,6 +65,8 @@ pub struct JsonRpcError {
 }
 
 const JOURNAL_UNAVAILABLE: i32 = -32053;
+const IDEMPOTENCY_CONFLICT: i32 = -32009;
+const IDEMPOTENCY_UNAVAILABLE: i32 = -32054;
 /// Tenant rate limit, consumer quota or budget. A single POST also gets HTTP 429.
 const RATE_LIMITED: i32 = -32029;
 /// Copied from the refused tool call to the HTTP 429 response.
@@ -377,10 +379,15 @@ async fn handle_sse_post_inner(
     // `Accept` favors `text/event-stream`, wrap the JSON-RPC response in an
     // SSE frame; otherwise keep the legacy `application/json` body for
     // back-compat with curl / claude-code CLI callers that omit Accept.
-    // HTTP errors are always JSON, like the authentication refusals.
+    // Keep idempotency 503s as JSON even for clients that prefer event streams.
     let has_code = |code| response.error.as_ref().is_some_and(|e| e.code == code);
     let step_up = limits.contains_key(header::WWW_AUTHENTICATE);
-    let mut resp = if !step_up && !has_code(RATE_LIMITED) && accepts_event_stream(&headers) {
+    let store_unavailable = has_code(IDEMPOTENCY_UNAVAILABLE);
+    let mut resp = if !step_up
+        && !store_unavailable
+        && !has_code(RATE_LIMITED)
+        && accepts_event_stream(&headers)
+    {
         build_sse_single_response(&response)
     } else {
         Json(&response).into_response()
@@ -388,7 +395,7 @@ async fn handle_sse_post_inner(
     if let Some(id) = response.decision_header() {
         resp.headers_mut().insert(DECISION_HEADER, id);
     }
-    if has_code(JOURNAL_UNAVAILABLE) {
+    if store_unavailable || has_code(JOURNAL_UNAVAILABLE) {
         *resp.status_mut() = StatusCode::SERVICE_UNAVAILABLE;
     }
     if step_up {
@@ -1050,6 +1057,10 @@ async fn tool_call_reply(
     response: Response,
 ) -> JsonRpcResponse {
     let status = response.status();
+    let refusal = response
+        .extensions()
+        .get::<super::idempotency::Refused>()
+        .copied();
     let request_id = response
         .headers()
         .get("x-request-id")
@@ -1076,6 +1087,23 @@ async fn tool_call_reply(
         }
     };
     if !status.is_success() {
+        if let Some(super::idempotency::Refused(reason)) = refusal {
+            let code = match status {
+                StatusCode::CONFLICT => Some(IDEMPOTENCY_CONFLICT),
+                StatusCode::SERVICE_UNAVAILABLE => Some(IDEMPOTENCY_UNAVAILABLE),
+                _ => None,
+            };
+            if let Some(code) = code {
+                let mut reply =
+                    JsonRpcResponse::error(request.id.clone(), code, "Tool call rejected");
+                if let Some(error) = &mut reply.error {
+                    error.data = Some(
+                        json!({"httpStatus":status.as_u16(), "reason":reason, "result":result}),
+                    );
+                }
+                return reply;
+            }
+        }
         let code = match status {
             StatusCode::UNAUTHORIZED
             | StatusCode::FORBIDDEN

@@ -840,7 +840,7 @@ impl AppState {
         Ok(Self {
             audit_forwarder,
             decision_journal,
-            idempotency: Arc::default(),
+            idempotency: Arc::new(crate::mcp::idempotency::Store::new(&config)?),
             config,
             start_time,
             tool_registry,

@@ -68,7 +68,7 @@ pub struct ToolsCallRequest {
     pub arguments: Value,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolsCallResponse {
     pub content: Vec<ToolContent>,
     #[serde(rename = "isError", skip_serializing_if = "Option::is_none")]
@@ -956,7 +956,7 @@ pub(super) struct JournalUnavailable;
 
 pub(super) const DECISION_HEADER: &str = "x-stoa-decision-id";
 
-/// Consumed once at the final admission or denial, including cache hits.
+/// Admission is durable before dispatch. A failed dispatch records a separate denial.
 struct ToolDecision<'a> {
     state: &'a AppState,
     auth: &'a AuthContext,
@@ -993,8 +993,29 @@ impl<T: Serialize> IntoResponse for DecisionResponse<T> {
     }
 }
 
+fn idempotency_refusal(
+    (reason, status, message): idempotency::Refusal,
+    tenant_id: &str,
+    meta: Option<DecisionMeta>,
+) -> Response {
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        tracing::warn!(tenant_id = %tenant_id, reason, "Refusing keyed MCP tool call");
+    }
+    let body = ToolsCallResponse {
+        content: vec![ToolContent::Text {
+            text: message.into(),
+        }],
+        is_error: Some(true),
+    };
+    let mut response = (status, DecisionResponse { meta, body }).into_response();
+    response
+        .extensions_mut()
+        .insert(idempotency::Refused(reason));
+    response
+}
+
 impl ToolDecision<'_> {
-    async fn record(self, reason: Option<&'static str>) -> std::io::Result<Option<DecisionMeta>> {
+    async fn record(&self, reason: Option<&'static str>) -> std::io::Result<Option<DecisionMeta>> {
         use crate::audit::decision_journal::{args_sha256, bounded, DecisionRecord};
         use crate::audit::AuditDecision;
 
@@ -1176,19 +1197,37 @@ pub(super) async fn mcp_tools_call_with_auth(
 ) -> Response {
     let request_id = request_id(&headers);
     let keyed = headers.contains_key(idempotency::HEADER);
-    let call = mcp_tools_call_inner(state, headers, request, auth, request_id.clone());
-    // Dropping the HTTP future detaches the keyed call so it can save the outcome.
     let mut response = if keyed {
-        tokio::spawn(call.in_current_span().with_current_subscriber())
-            .await
-            .unwrap_or_else(|_| {
-                Ok(auth_failure((
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Tool call interrupted",
-                )))
-            })
+        use futures::future::{select, Either};
+
+        // Drive admission and polling on the HTTP future. select polls the call
+        // first, then the synchronous ownership signal in the same poll. There
+        // is no yield between observing a reservation and spawning its continuation.
+        let (owner, reserved) = futures::channel::oneshot::channel();
+        let call = Box::pin(mcp_tools_call_inner(
+            state,
+            headers,
+            request,
+            auth,
+            request_id.clone(),
+            Some(owner),
+        ));
+        match select(call, reserved).await {
+            Either::Left((result, _)) => result,
+            Either::Right((Err(_), call)) => call.await,
+            Either::Right((Ok(()), call)) => {
+                tokio::spawn(call.in_current_span().with_current_subscriber())
+                    .await
+                    .unwrap_or_else(|_| {
+                        Ok(auth_failure((
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "Tool call interrupted",
+                        )))
+                    })
+            }
+        }
     } else {
-        call.await
+        mcp_tools_call_inner(state, headers, request, auth, request_id.clone(), None).await
     }
     .unwrap_or_else(|err| {
         error!(error = %err, "Failed to persist MCP decision");
@@ -1212,6 +1251,7 @@ async fn mcp_tools_call_inner(
     request: ToolsCallRequest,
     auth: Option<AuthContext>,
     request_id: String,
+    owner: Option<futures::channel::oneshot::Sender<()>>,
 ) -> std::io::Result<Response> {
     let start = Instant::now();
     let request_size = serde_json::to_string(&request.arguments)
@@ -1856,8 +1896,16 @@ async fn mcp_tools_call_inner(
             .acquire(&headers, &ctx, tool.name(), &arguments)
             .await
         {
-            Err((reason, status, message)) => return decision.deny(reason, status, message).await,
-            Ok(idempotency::Lookup::New(guard)) => Some(guard),
+            Err(refusal) => {
+                let meta = decision.record(Some(refusal.0)).await?;
+                return Ok(idempotency_refusal(refusal, &auth.tenant_id, meta));
+            }
+            Ok(idempotency::Lookup::New(guard)) => {
+                if let Some(owner) = owner {
+                    let _ = owner.send(());
+                }
+                Some(guard)
+            }
             Ok(idempotency::Lookup::Replay(status, body)) => {
                 if tool.check_caller(&ctx).is_err() {
                     return decision
@@ -2022,11 +2070,19 @@ async fn mcp_tools_call_inner(
     let t_backend_start = Instant::now();
     if let Some(guard) = &mut reservation {
         ctx.single_attempt = true;
-        guard.dispatch();
+        if let Err(refusal) = guard.dispatch().await {
+            // The earlier allow records admission only. Return the denial's ID.
+            let meta = decision.record(Some(refusal.0)).await?;
+            return Ok(idempotency_refusal(refusal, &auth.tenant_id, meta));
+        }
     }
-    let primary_result = tool
-        .execute_with_approval(arguments.clone(), &ctx, approval)
-        .await;
+    let execution = tool.execute_with_approval(arguments.clone(), &ctx, approval);
+    let primary_result = match &reservation {
+        Some(idempotency::Reservation::Postgres(_)) => {
+            idempotency::bounded_postgres_execution(execution).await
+        }
+        _ => execution.await,
+    };
 
     record_tool_result(&tool_cb, &primary_result);
     // A fallback has its own authorization, which a cache hit on the primary would skip.
@@ -2170,7 +2226,7 @@ async fn mcp_tools_call_inner(
                 is_error: result.is_error,
             };
             if let Some(guard) = reservation {
-                guard.complete(StatusCode::OK, &body);
+                guard.complete(StatusCode::OK, &body).await;
             }
             let mut resp = DecisionResponse { meta, body }.into_response();
             // CAB-1752: Add guardrail audit header when PII was detected/flagged
@@ -2247,7 +2303,7 @@ async fn mcp_tools_call_inner(
                     | ToolError::NotFound(_)
             );
             if let Some(guard) = reservation.filter(|_| definite) {
-                guard.complete(status, &body);
+                guard.complete(status, &body).await;
             }
             let response = (status, DecisionResponse { meta, body }).into_response();
             Ok(with_rate_limit_headers(response, &rate_result))

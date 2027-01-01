@@ -148,6 +148,7 @@ journal.md
 !labs/hegemon/tools/state/schema.sql
 !docs/scripts/schema.sql
 !docs/scripts/seed.sql
+!stoa-gateway/src/mcp/idempotency/001.sql
 *.dump
 *.db
 !docs/internal/stoa-impact.db

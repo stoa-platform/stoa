@@ -317,3 +317,76 @@ fn regression_fixture_production_parses_and_validates() {
     assert_eq!(cfg.snapshot_extra_pii_patterns.len(), 2);
     assert_eq!(cfg.mcp_audience.as_deref(), Some("control-plane-api"));
 }
+
+#[test]
+#[allow(clippy::result_large_err)] // Figment Jail callbacks return figment::Error.
+fn regression_idempotency_env_validation_and_redaction() {
+    let _guard = env_lock();
+    figment::Jail::expect_with(|jail| {
+        jail.clear_env();
+        let config = Config::load().unwrap();
+        assert_eq!(config.idempotency_retention_secs, 86400);
+        for store in ["typo", "postgres"] {
+            jail.set_env("STOA_IDEMPOTENCY_STORE", store);
+            assert!(Config::load().unwrap().validate().is_err());
+        }
+        let secret = "postgres://test:sentinel@localhost/db";
+        jail.set_env("STOA_IDEMPOTENCY_DATABASE_URL", secret);
+        let config = Config::load().unwrap();
+        config.validate().unwrap();
+        assert!(!format!("{config:?}").contains("sentinel"));
+        assert!(!serde_json::to_string(&config).unwrap().contains("sentinel"));
+        for secs in [0, 1, 599, 2592001] {
+            jail.set_env("STOA_IDEMPOTENCY_RETENTION_SECS", secs.to_string());
+            assert!(Config::load().unwrap().validate().is_err());
+        }
+        for secs in ["600.5", "2.592e+06"] {
+            jail.set_env("STOA_IDEMPOTENCY_RETENTION_SECS", secs);
+            assert!(Config::load().is_err());
+        }
+        for secs in ["2592000", "600"] {
+            jail.set_env("STOA_IDEMPOTENCY_RETENTION_SECS", secs);
+            Config::load().unwrap().validate().unwrap();
+        }
+        jail.set_env("STOA_IDEMPOTENCY_STORE", "memory");
+        assert!(Config::load().unwrap().validate().is_err());
+        jail.set_env("STOA_IDEMPOTENCY_STORE", "postgres");
+        jail.set_env(
+            "STOA_IDEMPOTENCY_DATABASE_URL",
+            format!("{secret}?sslmode=bad"),
+        );
+        let err = Config::load().unwrap().validate().unwrap_err();
+        assert!(!format!("{err:?} {err}").contains("sentinel"));
+        for option in [
+            "sslmode=verify-ca",
+            "sslmode=verify-full&sslmode=disable",
+            "sslmode=verify-full&ssl%6dode=disable",
+            "sslnegotiation=direct",
+            "target_session_attrs=read-only",
+            "hostaddr=127.0.0.1,127.0.0.2",
+            "sslmode=disable&channel_binding=require",
+        ] {
+            jail.set_env(
+                "STOA_IDEMPOTENCY_DATABASE_URL",
+                format!("{secret}?{option}"),
+            );
+            assert!(Config::load().unwrap().validate().is_err(), "{option}");
+        }
+        jail.set_env(
+            "STOA_IDEMPOTENCY_DATABASE_URL",
+            format!("{secret}?sslmode=verify-full"),
+        );
+        Config::load().unwrap().validate().unwrap();
+        jail.set_env("STOA_IDEMPOTENCY_CA_FILE", "unused.pem");
+        jail.set_env(
+            "STOA_IDEMPOTENCY_DATABASE_URL",
+            format!("{secret}?sslmode=disable"),
+        );
+        assert!(Config::load().unwrap().validate().is_err());
+        jail.clear_env();
+        jail.set_env("STOA_IDEMPOTENCY_STORE", "memory");
+        jail.set_env("STOA_IDEMPOTENCY_CA_FILE", "unused.pem");
+        assert!(Config::load().unwrap().validate().is_err());
+        Ok(())
+    });
+}

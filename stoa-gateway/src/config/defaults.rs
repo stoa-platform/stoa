@@ -24,6 +24,10 @@ pub(super) fn default_admin_accepted_amr() -> Vec<String> {
     vec!["otp".to_string(), "hwk".to_string(), "swk".to_string()]
 }
 
+pub(super) fn default_idempotency_retention_secs() -> u64 {
+    86_400
+}
+
 pub(super) fn default_port() -> u16 {
     8080
 }
@@ -364,6 +368,10 @@ impl Default for Config {
             admin_accepted_amr: default_admin_accepted_amr(),
             port: default_port(),
             host: default_host(),
+            idempotency_store: None,
+            idempotency_database_url: None,
+            idempotency_ca_file: None,
+            idempotency_retention_secs: default_idempotency_retention_secs(),
             mcp_server_id: None,
             mcp_tool_server_ids: Default::default(),
             allow_legacy_tenant_claim: false,

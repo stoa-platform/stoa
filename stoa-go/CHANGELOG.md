@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.18](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.17...stoa-go-v0.3.18) (2027-01-01)
+
+
+### Bug Fixes
+
+* **ci:** merge origin/main into pre-push gate branch ([#4641](https://github.com/stoa-platform/stoa/issues/4641)) ([e37b28d](https://github.com/stoa-platform/stoa/commit/e37b28d5229a83bc67a07bea958a5ac4483b9d8f))
+* **connect:** remove undeployed APIs from webMethods ([3e20954](https://github.com/stoa-platform/stoa/commit/3e209541f3c68d84958af6f87e8b79cb5c4dcf19))
+* **stoactl:** name the deleted contract in the gateway warnings ([b950a4a](https://github.com/stoa-platform/stoa/commit/b950a4a032ff63a9e80e2bbcd56387c6b09167e7))
+
 ## [0.3.17](https://github.com/stoa-platform/stoa/compare/stoa-go-v0.3.16...stoa-go-v0.3.17) (2026-12-31)
 
 

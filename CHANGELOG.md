@@ -28,6 +28,7 @@ changes are covered by the version sections below and by the per-component
 - The control plane keeps an incoming `X-Correlation-ID` when it is 1 to 36 visible ASCII characters without spaces, and otherwise generates a UUID. The response header always carries the value recorded in the audit trail.
 - The PostgreSQL audit trail stores the request path up to 1024 characters and the resource id up to 255, with a NUL character written as `%00`.
 - Remove the deprecated configuration value for per-operation tool expansion. Use `STOA_TOOL_EXPANSION_MODE=per-op` to enable it (CAB-2729).
+- Clarify the platform release procedure in `RELEASING.md` and document container image tags as `X.Y.Z` without the `v` prefix.
 
 ### Added
 

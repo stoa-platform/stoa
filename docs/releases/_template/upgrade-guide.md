@@ -59,11 +59,11 @@ helm upgrade stoa-platform ./charts/stoa-platform \
 ```bash
 # Per-component image update
 kubectl set image deployment/control-plane-api \
-  control-plane-api=ghcr.io/stoa-platform/control-plane-api:vX.Y.Z \
+  control-plane-api=ghcr.io/stoa-platform/control-plane-api:X.Y.Z \
   -n stoa-system
 
 kubectl set image deployment/stoa-gateway \
-  stoa-gateway=ghcr.io/stoa-platform/stoa-gateway:vX.Y.Z \
+  stoa-gateway=ghcr.io/stoa-platform/stoa-gateway:X.Y.Z \
   -n stoa-system
 ```
 
@@ -127,7 +127,7 @@ helm rollback stoa-platform -n stoa-system
 
 # Option B: Image rollback (per-component)
 kubectl set image deployment/control-plane-api \
-  control-plane-api=ghcr.io/stoa-platform/control-plane-api:vPREVIOUS \
+  control-plane-api=ghcr.io/stoa-platform/control-plane-api:PREVIOUS \
   -n stoa-system
 
 # If database migration was applied, rollback:

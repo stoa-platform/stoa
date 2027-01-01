@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
+use tokio::{sync::Mutex, time::Instant};
 use tracing::{debug, error, info, instrument, warn};
+
+const JWKS_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 // =============================================================================
 // Errors
@@ -27,8 +30,8 @@ pub enum OidcError {
     #[error("Failed to fetch JWKS: {0}")]
     JwksFetchError(String),
 
-    #[error("Key not found: {kid}")]
-    KeyNotFound { kid: String },
+    #[error("Key not found")]
+    KeyNotFound,
 
     /// The message omits both values: callers may receive it. They are logged instead.
     #[error("OIDC discovery issuer mismatch")]
@@ -240,6 +243,8 @@ pub struct OidcProvider {
     client: Client,
     oidc_config_cache: Cache<String, Arc<OidcConfig>>,
     jwks_cache: Cache<String, Arc<Jwks>>,
+    // Serializes all JWKS reads from this issuer and tracks only forced refreshes.
+    last_forced_refresh: Mutex<Option<Instant>>,
 }
 
 impl OidcProvider {
@@ -264,6 +269,7 @@ impl OidcProvider {
             client,
             oidc_config_cache,
             jwks_cache,
+            last_forced_refresh: Mutex::new(None),
         }
     }
 
@@ -353,18 +359,46 @@ impl OidcProvider {
     }
 
     /// Fetch JWKS (with caching).
-    #[instrument(name = "auth.oidc.jwks_fetch", skip_all, fields(otel.kind = "client", cache_hit))]
     pub async fn get_jwks(&self) -> Result<Arc<Jwks>, OidcError> {
+        self.jwks_for(None).await
+    }
+
+    #[instrument(name = "auth.oidc.jwks_fetch", skip_all, fields(otel.kind = "client", cache_hit))]
+    async fn jwks_for(&self, kid: Option<&str>) -> Result<Arc<Jwks>, OidcError> {
         // Consult issuer-scoped keys before discovery: metadata may expire first.
         // Moka enforces the original TTL; an outage never extends key validity.
-        let cache_key = self.config.issuer_url.clone();
-        if let Some(jwks) = self.jwks_cache.get(&cache_key).await {
-            tracing::Span::current().record("cache_hit", true);
-            debug!("JWKS cache hit");
-            return Ok(jwks);
+        let cached = self.jwks_cache.get(&self.config.issuer_url).await;
+        if let Some(jwks) = &cached {
+            if kid.is_none() || jwks.keys.iter().any(|key| key.key_id() == kid) {
+                tracing::Span::current().record("cache_hit", true);
+                debug!("JWKS cache hit");
+                return Ok(jwks.clone());
+            }
         }
         tracing::Span::current().record("cache_hit", false);
 
+        let mut last_forced = self.last_forced_refresh.lock().await;
+        let Some(current) = self.jwks_cache.get(&self.config.issuer_url).await else {
+            // Cold and expired entries always require a fresh read.
+            return self.fetch_jwks().await;
+        };
+        // A concurrent read may already have replaced the set we searched.
+        if cached
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(old, &current))
+            || last_forced.is_some_and(|at| at.elapsed() < JWKS_REFRESH_INTERVAL)
+        {
+            return Ok(current);
+        }
+
+        // Reserve the interval before awaiting I/O, including on cancellation.
+        *last_forced = Some(Instant::now());
+        let result = self.fetch_jwks().await;
+        *last_forced = Some(Instant::now());
+        result
+    }
+
+    async fn fetch_jwks(&self) -> Result<Arc<Jwks>, OidcError> {
         let oidc_config = self.get_config().await?;
         // Rewrite JWKS URI host to internal URL when configured.
         // The discovery doc from internal Keycloak returns the external host in jwks_uri;
@@ -398,22 +432,22 @@ impl OidcProvider {
         info!(key_count = jwks.keys.len(), "JWKS fetched and cached");
 
         let jwks = Arc::new(jwks);
-        self.jwks_cache.insert(cache_key, jwks.clone()).await;
+        self.jwks_cache
+            .insert(self.config.issuer_url.clone(), jwks.clone())
+            .await;
 
         Ok(jwks)
     }
 
     /// Get a specific key by ID.
     pub async fn get_key(&self, kid: &str) -> Result<Jwk, OidcError> {
-        let jwks = self.get_jwks().await?;
+        let jwks = self.jwks_for(Some(kid)).await?;
 
         jwks.keys
             .iter()
             .find(|k| k.kid.as_deref() == Some(kid) && k.is_signature_key())
             .cloned()
-            .ok_or_else(|| OidcError::KeyNotFound {
-                kid: kid.to_string(),
-            })
+            .ok_or(OidcError::KeyNotFound)
     }
 
     /// Get any valid signing key (when kid is not specified).
@@ -572,8 +606,13 @@ mod tests {
         ));
         assert!(matches!(
             provider.get_key("unknown").await,
-            Err(OidcError::KeyNotFound { .. })
+            Err(OidcError::ConfigFetchError(_))
         ));
+        assert_eq!(request_counts(&server).await, (1, 0));
+        validator
+            .validate(&token)
+            .await
+            .expect("cached signing key");
     }
 
     #[tokio::test]
@@ -652,6 +691,193 @@ mod tests {
         let requests = server.received_requests().await.unwrap();
         let keys = requests.iter().filter(|r| r.url.path() == "/jwks").count();
         (requests.len() - keys, keys)
+    }
+
+    mod rotation {
+        use super::*;
+        use crate::auth::jwt::{tests::mcp_test_jwks, JwtValidator};
+        use crate::control_plane::tool_proxy::tests::capture_logs;
+        use axum::{body::Body, http::Request, Router};
+        use jsonwebtoken::{Algorithm, EncodingKey, Header};
+        use serde_json::json;
+        use tower::ServiceExt;
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        async fn request(app: &Router, token: &str) -> u16 {
+            let request = Request::post("/mcp/prompts/list")
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::from("{}"))
+                .unwrap();
+            app.clone()
+                .oneshot(request)
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+
+        async fn warm(ttl: Duration) -> (Router, MockServer, String, tempfile::TempDir) {
+            let (provider, server, token) = degraded_mode_fixture(ttl).await;
+            let spool = tempfile::tempdir().unwrap();
+            let mut state = crate::state::AppState::new(crate::config::Config {
+                audit_spool_dir: spool.path().to_owned(),
+                mcp_audience: Some(provider.audience().into()),
+                ..Default::default()
+            });
+            state.jwt_validator = Some(Arc::new(JwtValidator::new(provider)));
+            let app = crate::build_router(state);
+            assert_eq!(request(&app, &token).await, 200);
+            assert_eq!(request_counts(&server).await, (1, 1));
+            (app, server, token, spool)
+        }
+
+        fn signed(server: &MockServer, kid: Option<&str>, key: &EncodingKey, aud: &str) -> String {
+            let now = chrono::Utc::now().timestamp();
+            let mut header = Header::new(Algorithm::RS256);
+            header.kid = kid.map(str::to_owned);
+            jsonwebtoken::encode(
+                &header,
+                &json!({
+                    "iss": server.uri(), "sub": "user", "tenant_id": "tenant-a",
+                    "aud": aud, "iat": now, "exp": now + 300
+                }),
+                key,
+            )
+            .unwrap()
+        }
+
+        fn original(server: &MockServer, kid: Option<&str>) -> String {
+            signed(
+                server,
+                kid,
+                &EncodingKey::from_rsa_pem(TEST_PEM.as_bytes()).unwrap(),
+                "stoa-mcp",
+            )
+        }
+
+        async fn publish(server: &MockServer, response: ResponseTemplate) {
+            Mock::given(path("/jwks"))
+                .respond_with(response.set_delay(Duration::from_millis(40)))
+                .with_priority(1)
+                .mount(server)
+                .await;
+        }
+
+        #[tokio::test]
+        async fn regression_jwks_rotation_replaces_removed_key_and_default() {
+            use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+            use aws_lc_rs::rsa::{KeyPair, KeySize, PublicKeyComponents};
+            use aws_lc_rs::signature::KeyPair as _;
+            use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+            let (app, server, old, _spool) = warm(Duration::from_secs(300)).await;
+            let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
+            let der: Pkcs8V1Der<'_> = pair.as_der().unwrap();
+            let pem = pem::encode(&pem::Pem::new("PRIVATE KEY", der.as_ref()));
+            let key = EncodingKey::from_rsa_pem(pem.as_bytes()).unwrap();
+            let public = PublicKeyComponents::<Vec<u8>>::from(pair.public_key());
+            publish(
+                &server,
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "keys": [{"kty":"RSA", "kid":"next", "use":"sig", "alg":"RS256",
+                        "n":URL_SAFE_NO_PAD.encode(public.n), "e":URL_SAFE_NO_PAD.encode(public.e)}]
+                })),
+            )
+            .await;
+
+            let default = original(&server, None);
+            assert_eq!(request(&app, &default).await, 200);
+            assert_eq!(request_counts(&server).await, (1, 1));
+            let next = signed(&server, Some("next"), &key, "stoa-mcp");
+            let results = futures::future::join_all((0..6).map(|_| request(&app, &next))).await;
+            assert_eq!(results, [200; 6]);
+            assert_eq!(request(&app, &old).await, 401);
+            assert_eq!(request(&app, &default).await, 401);
+            assert_eq!(
+                request(&app, &signed(&server, None, &key, "stoa-mcp")).await,
+                200
+            );
+            assert_eq!(request(&app, &original(&server, Some("next"))).await, 401);
+            assert_eq!(
+                request(&app, &signed(&server, Some("next"), &key, "other")).await,
+                401
+            );
+            assert_eq!(request_counts(&server).await, (1, 2));
+        }
+
+        #[tokio::test]
+        async fn regression_jwks_concurrent_misses_share_one_refresh() {
+            let (app, server, old, _spool) = warm(Duration::from_secs(300)).await;
+            publish(
+                &server,
+                ResponseTemplate::new(200).set_body_json(mcp_test_jwks()),
+            )
+            .await;
+            let tokens: Vec<_> = (0..16)
+                .map(|i| original(&server, Some(&format!("lookup-marker-{i}"))))
+                .collect();
+            let (results, logs) = capture_logs(futures::future::join_all(
+                tokens.iter().map(|token| request(&app, token)),
+            ))
+            .await;
+            assert_eq!(results, [401; 16]);
+            assert!(!logs.contains("lookup-marker"));
+            assert_eq!(
+                request(&app, &original(&server, Some("different"))).await,
+                401
+            );
+            assert_eq!(request(&app, &old).await, 200);
+            assert_eq!(request_counts(&server).await, (1, 2));
+            for r in server.received_requests().await.unwrap() {
+                assert!(r.url.query().is_none() && !r.url.as_str().contains("lookup-marker"));
+            }
+
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(31)).await;
+            tokio::time::resume();
+            assert_eq!(request(&app, &tokens[0]).await, 401);
+            assert_eq!(request_counts(&server).await, (1, 3));
+        }
+
+        #[tokio::test]
+        async fn regression_jwks_failed_refresh_preserves_original_expiry() {
+            let (app, server, old, _spool) = warm(Duration::from_secs(2)).await;
+            publish(
+                &server,
+                ResponseTemplate::new(503).set_body_string(FAILURE_BODY),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            for kid in ["first", "second"] {
+                assert_eq!(request(&app, &original(&server, Some(kid))).await, 401);
+            }
+            assert_eq!(request(&app, &old).await, 200);
+            assert_eq!(request_counts(&server).await, (1, 2));
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            assert_eq!(request(&app, &old).await, 401);
+            // After expiry, access logging, metrics and authentication each
+            // attempt a normal load. Only discovery succeeds and is cached.
+            assert_eq!(request_counts(&server).await, (2, 5));
+            server.reset().await;
+            serve_identity(&server).await;
+            assert_eq!(request(&app, &old).await, 200);
+            assert_eq!(request_counts(&server).await, (0, 1));
+        }
+
+        #[tokio::test]
+        async fn regression_jwks_expired_cache_shares_one_read() {
+            let (app, server, old, _spool) = warm(Duration::from_secs(1)).await;
+            publish(
+                &server,
+                ResponseTemplate::new(200).set_body_json(mcp_test_jwks()),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            let results = futures::future::join_all((0..6).map(|_| request(&app, &old))).await;
+            assert_eq!(results, [200; 6]);
+            assert_eq!(request_counts(&server).await, (2, 2));
+        }
     }
 
     #[tokio::test]

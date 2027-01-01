@@ -72,6 +72,7 @@ pub struct AppState {
     pub(crate) source_rights_trust: Option<Arc<PolicyTrustStore>>,
     pub control_plane: Option<Arc<ToolProxyClient>>,
     pub route_registry: Arc<RouteRegistry>,
+    pub(crate) last_route_sync: Arc<parking_lot::Mutex<Option<tokio::time::Instant>>>,
     pub policy_registry: Arc<PolicyRegistry>,
     /// JWT validator for user token authentication (None if Keycloak not configured)
     pub jwt_validator: Option<Arc<JwtValidator>>,
@@ -854,6 +855,7 @@ impl AppState {
             source_rights_trust,
             control_plane,
             route_registry,
+            last_route_sync: Default::default(),
             policy_registry,
             jwt_validator,
             semantic_cache,
@@ -1019,27 +1021,8 @@ impl AppState {
             && self.config.route_reload_enabled
             && self.config.normalized_control_plane_url().is_some()
         {
-            let reload_state = self.clone();
             let interval_secs = self.config.route_reload_interval_secs;
-            tokio::spawn(async move {
-                let mut interval =
-                    tokio::time::interval(tokio::time::Duration::from_secs(interval_secs));
-                // Skip the first immediate tick — startup already has the latest routes
-                interval.tick().await;
-                loop {
-                    interval.tick().await;
-                    match crate::handlers::admin::reload_routes_from_cp(&reload_state).await {
-                        Ok(count) => {
-                            crate::metrics::record_route_reload("watch", "success", count);
-                            tracing::debug!(routes = count, "Route table reloaded (watch loop)");
-                        }
-                        Err(e) => {
-                            crate::metrics::record_route_reload("watch", "error", 0);
-                            tracing::warn!(error = %e, "Route reload watch loop failed");
-                        }
-                    }
-                }
-            });
+            tokio::spawn(crate::handlers::admin::watch_routes(self.clone()));
             tracing::info!(
                 interval_secs = interval_secs,
                 "Route reload watch loop started (CAB-1828)"

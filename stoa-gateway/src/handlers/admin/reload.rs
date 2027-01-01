@@ -116,12 +116,13 @@ pub async fn routes_reload(State(state): State<AppState>) -> impl IntoResponse {
         );
     }
 
-    match reload_routes_from_cp(&state).await {
-        Ok(count) => (
+    match reload_routes_for(&state, "admin").await {
+        Ok(result) => (
             StatusCode::OK,
             Json(serde_json::json!({
                 "status": "ok",
-                "routes_loaded": count
+                "routes_loaded": result.routes_loaded,
+                "ack_status": result.ack_status
             })),
         ),
         Err(e) => {
@@ -146,9 +147,68 @@ pub async fn routes_reload(State(state): State<AppState>) -> impl IntoResponse {
 }
 
 /// Fetch routes from Control Plane and swap the route table.
-///
-/// Shared logic used by the admin endpoint, SIGHUP handler, and watch loop.
 pub async fn reload_routes_from_cp(state: &AppState) -> Result<usize, ReloadError> {
+    Ok(reload_routes_for(state, "manual").await?.routes_loaded)
+}
+
+#[derive(Debug)]
+pub struct ReloadOutcome {
+    pub routes_loaded: usize,
+    pub ack_status: &'static str,
+}
+
+/// Registration runs concurrently, so a first snapshot may not be available yet.
+pub(crate) async fn watch_routes(state: AppState) {
+    let interval = state.config.route_reload_interval_secs.max(1);
+    let mut startup_delays: &[u64] = &[1, 2, 4];
+    loop {
+        let delay = match reload_routes_for(&state, "watch").await {
+            Ok(result) => {
+                startup_delays = &[];
+                tracing::debug!(
+                    routes = result.routes_loaded,
+                    ack_status = result.ack_status,
+                    "Route table reloaded (watch loop)"
+                );
+                interval
+            }
+            Err(error) => {
+                let delay = startup_delays
+                    .split_off_first()
+                    .copied()
+                    .unwrap_or(interval)
+                    .min(interval);
+                warn!(%error, retry_secs = delay, "Route reload watch loop failed");
+                delay
+            }
+        };
+        tokio::time::sleep(std::time::Duration::from_secs(delay)).await;
+    }
+}
+
+pub async fn reload_routes_for(
+    state: &AppState,
+    trigger: &'static str,
+) -> Result<ReloadOutcome, ReloadError> {
+    reload_routes_inner(state, trigger).await.inspect_err(|_| {
+        crate::metrics::record_route_reload(trigger, "error", 0);
+        let last = *state.last_route_sync.lock();
+        let age = last.unwrap_or_else(|| state.start_time.into()).elapsed();
+        if age.as_secs() > state.config.route_reload_interval_secs.saturating_mul(3) {
+            warn!(
+                trigger,
+                age_seconds = age.as_secs(),
+                synced = last.is_some(),
+                "Route table is stale"
+            );
+        }
+    })
+}
+
+async fn reload_routes_inner(
+    state: &AppState,
+    trigger: &'static str,
+) -> Result<ReloadOutcome, ReloadError> {
     if state.config.standalone {
         return Err(ReloadError::Standalone);
     }
@@ -188,7 +248,7 @@ pub async fn reload_routes_from_cp(state: &AppState) -> Result<usize, ReloadErro
         .into_iter()
         .map(|item| item.route)
         .collect();
-    let count = {
+    let routes_loaded = {
         // Contract routes are bound locally (pushed or restored from the
         // snapshot) and never appear in the control plane list. Hold the
         // binding lock so a concurrent publish cannot interleave with the swap.
@@ -204,8 +264,28 @@ pub async fn reload_routes_from_cp(state: &AppState) -> Result<usize, ReloadErro
         routes.extend(kept);
         state.route_registry.swap_all(routes)
     };
-    send_route_sync_acks(state, cp_url, acks).await?;
-    Ok(count)
+    *state.last_route_sync.lock() = Some(tokio::time::Instant::now());
+    crate::metrics::record_route_reload(trigger, "success", routes_loaded);
+
+    let ack_status = if acks.is_empty() {
+        "skipped"
+    } else {
+        let status = match send_route_sync_acks(state, cp_url, acks).await {
+            Ok(()) => "success",
+            Err(error) => {
+                warn!(trigger, routes_loaded, %error, "Route table applied but acknowledgement failed");
+                "error"
+            }
+        };
+        crate::metrics::ROUTE_RELOAD_ACK_TOTAL
+            .with_label_values(&[trigger, status])
+            .inc();
+        status
+    };
+    Ok(ReloadOutcome {
+        routes_loaded,
+        ack_status,
+    })
 }
 
 fn build_route_sync_acks(routes: &[ControlPlaneRoute]) -> HashMap<String, Vec<RouteSyncAckResult>> {
@@ -243,10 +323,6 @@ async fn send_route_sync_acks(
     cp_url: &str,
     acks: HashMap<String, Vec<RouteSyncAckResult>>,
 ) -> Result<(), ReloadError> {
-    if acks.is_empty() {
-        return Ok(());
-    }
-
     for (gateway_id, synced_routes) in acks {
         let url = format!(
             "{}/v1/internal/gateways/{}/route-sync-ack",
@@ -295,8 +371,239 @@ fn derive_gateway_name(hostname: &str, mode: &str, environment: &str) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control_plane::tool_proxy::tests::LogBuffer;
+    use axum::{
+        body::{to_bytes, Body},
+        http::Request,
+        Router,
+    };
+    use std::time::Duration;
+    use tower::ServiceExt;
     use wiremock::matchers::{body_string_contains, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    fn reload_app(cp: &MockServer) -> (AppState, Router) {
+        let state = AppState::new(crate::config::Config {
+            admin_api_token: Some("local-admin".into()),
+            control_plane_url: Some(cp.uri()),
+            control_plane_api_key: Some("local-gateway".into()),
+            route_reload_enabled: true,
+            route_reload_interval_secs: 30,
+            ..Default::default()
+        });
+        (state.clone(), crate::build_router(state))
+    }
+
+    async fn reload_http(app: &Router, status: StatusCode) -> serde_json::Value {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/admin/routes/reload")
+                    .header("Authorization", "Bearer local-admin")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
+    }
+
+    async fn scrape(app: &Router) -> String {
+        let response = app
+            .clone()
+            .oneshot(Request::get("/metrics").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        String::from_utf8(
+            to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+
+    fn snapshot() -> wiremock::MockBuilder {
+        Mock::given(method("GET"))
+            .and(path("/v1/internal/gateways/routes"))
+            .and(header("X-Gateway-Key", "local-gateway"))
+            .and(|r: &wiremock::Request| {
+                r.url
+                    .query_pairs()
+                    .any(|(key, value)| key == "gateway_name" && !value.is_empty())
+            })
+    }
+
+    #[tokio::test]
+    async fn regression_reload_http_preserves_routes_on_read_errors() {
+        let cp = MockServer::start().await;
+        let (state, app) = reload_app(&cp);
+        seed(&state, "old", "/old", None);
+        let denied = app
+            .clone()
+            .oneshot(
+                Request::post("/admin/routes/reload")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        assert!(cp.received_requests().await.unwrap().is_empty());
+        assert!(scrape(&app)
+            .await
+            .contains("stoa_route_reload_age_seconds -1\n"));
+
+        for reply in [
+            ResponseTemplate::new(404),
+            ResponseTemplate::new(503),
+            ResponseTemplate::new(200).set_body_string("invalid"),
+        ] {
+            snapshot().respond_with(reply).expect(1).mount(&cp).await;
+            let response = reload_http(&app, StatusCode::BAD_GATEWAY).await;
+            assert_eq!(response["status"], "error");
+            assert!(response["request_id"].is_string());
+            assert!(state.route_registry.get("old").is_some());
+            cp.reset().await;
+        }
+        snapshot()
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&cp)
+            .await;
+        let response = reload_http(&app, StatusCode::OK).await;
+        assert_eq!(response["routes_loaded"], 0);
+        assert_eq!(state.route_registry.count(), 0);
+        assert_eq!(response["ack_status"], "skipped");
+    }
+
+    #[tokio::test]
+    async fn regression_reload_http_ack_failure_is_separate() {
+        let cp = MockServer::start().await;
+        let (state, app) = reload_app(&cp);
+        let logs = LogBuffer::default();
+        let _logs = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(logs.clone())
+                .with_ansi(false)
+                .finish(),
+        );
+        let mut route = route_json("new", "/new", None);
+        route["deployment_id"] = serde_json::json!("deployment");
+        route["gateway_instance_id"] = serde_json::json!("gateway");
+        snapshot()
+            .respond_with(ResponseTemplate::new(200).set_body_json([route]))
+            .mount(&cp)
+            .await;
+        for (code, ack) in [(403, "error"), (200, "success")] {
+            let _guard = Mock::given(method("POST"))
+                .and(path("/v1/internal/gateways/gateway/route-sync-ack"))
+                .and(header("X-Gateway-Key", "local-gateway"))
+                .respond_with(
+                    ResponseTemplate::new(code)
+                        .set_body_json(serde_json::json!({"processed":1,"not_found":0})),
+                )
+                .expect(1)
+                .mount_as_scoped(&cp)
+                .await;
+            let body = reload_http(&app, StatusCode::OK).await;
+            assert_eq!(body["status"], "ok");
+            assert_eq!(body["routes_loaded"], 1);
+            assert_eq!(body["ack_status"], ack);
+            assert!(state.route_registry.get("new").is_some());
+            let metrics = scrape(&app).await;
+            assert!(
+                metrics.contains("stoa_route_reload_total{result=\"success\",trigger=\"admin\"}")
+            );
+            assert!(metrics.contains(&format!(
+                "stoa_route_reload_ack_total{{result=\"{ack}\",trigger=\"admin\"}} 1"
+            )));
+            assert!(metrics.contains("stoa_route_reload_age_seconds 0\n"));
+        }
+        assert!(String::from_utf8(logs.0.lock().clone())
+            .unwrap()
+            .contains("Route table applied but acknowledgement failed"));
+    }
+
+    #[tokio::test]
+    async fn regression_reload_http_age_survives_errors() {
+        let cp = MockServer::start().await;
+        let (state, app) = reload_app(&cp);
+        snapshot()
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json([route_json("old", "/old", None)]),
+            )
+            .mount(&cp)
+            .await;
+        reload_http(&app, StatusCode::OK).await;
+        cp.reset().await;
+        snapshot()
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&cp)
+            .await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(91)).await;
+        tokio::time::resume();
+        let logs = LogBuffer::default();
+        let _guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(logs.clone())
+                .with_ansi(false)
+                .finish(),
+        );
+        reload_http(&app, StatusCode::BAD_GATEWAY).await;
+        assert!(state.route_registry.get("old").is_some());
+        assert!(scrape(&app)
+            .await
+            .contains("stoa_route_reload_age_seconds 91\n"));
+        assert!(String::from_utf8(logs.0.lock().clone())
+            .unwrap()
+            .contains("Route table is stale"));
+        cp.reset().await;
+        snapshot()
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .mount(&cp)
+            .await;
+        reload_http(&app, StatusCode::OK).await;
+        assert!(scrape(&app)
+            .await
+            .contains("stoa_route_reload_age_seconds 0\n"));
+    }
+
+    #[tokio::test]
+    async fn regression_reload_watch_retries_registration_before_first_interval() {
+        let cp = MockServer::start().await;
+        let (state, app) = reload_app(&cp);
+        snapshot()
+            .respond_with(ResponseTemplate::new(404))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&cp)
+            .await;
+        snapshot()
+            .respond_with(ResponseTemplate::new(200).set_body_json([route_json(
+                "registered",
+                "/new",
+                None,
+            )]))
+            .expect(1)
+            .mount(&cp)
+            .await;
+        let started = tokio::time::Instant::now();
+        state.start_background_tasks();
+        tokio::time::timeout(Duration::from_secs(8), async {
+            while state.route_registry.get("registered").is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("route loaded before the 30s interval");
+        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert!(scrape(&app)
+            .await
+            .contains("stoa_route_reload_total{result=\"error\",trigger=\"watch\"}"));
+    }
 
     #[test]
     fn regression_route_reload_gateway_name_matches_control_plane_registration() {

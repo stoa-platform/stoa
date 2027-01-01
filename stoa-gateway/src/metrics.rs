@@ -1849,6 +1849,33 @@ pub static ROUTE_RELOAD_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
     .expect("Failed to create stoa_route_reload_total metric")
 });
 
+pub(crate) static ROUTE_RELOAD_ACK_TOTAL: Lazy<CounterVec> = Lazy::new(|| {
+    register_counter_vec!(
+        "stoa_route_reload_ack_total",
+        "Route reload acknowledgements by trigger and result",
+        &["trigger", "result"]
+    )
+    .expect("Failed to create stoa_route_reload_ack_total metric")
+});
+
+pub(crate) fn collect_route_reload_age(state: &crate::state::AppState) -> Vec<MetricFamily> {
+    if state.config.standalone || !state.config.route_reload_enabled {
+        return Vec::new();
+    }
+    let age = Gauge::new(
+        "stoa_route_reload_age_seconds",
+        "Seconds since the last route table update from the control plane, or -1 before the first update",
+    )
+    .expect("Failed to create stoa_route_reload_age_seconds metric");
+    age.set(
+        state
+            .last_route_sync
+            .lock()
+            .map_or(-1.0, |time| time.elapsed().as_secs() as f64),
+    );
+    age.collect()
+}
+
 /// Gauge of routes loaded after the last successful reload.
 pub static ROUTE_RELOAD_ROUTES_LOADED: Lazy<Gauge> = Lazy::new(|| {
     register_gauge!(

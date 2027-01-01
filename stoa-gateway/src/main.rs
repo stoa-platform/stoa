@@ -114,14 +114,17 @@ async fn serve(config: Config, http_addr: SocketAddr) -> GatewayResult {
                     Err(e) => error!(error = %e, "Policy reload failed"),
                 }
                 if sighup_state.config.route_reload_enabled && !sighup_state.config.standalone {
-                    match stoa_gateway::handlers::admin::reload_routes_from_cp(&sighup_state).await
+                    match stoa_gateway::handlers::admin::reload_routes_for(&sighup_state, "sighup")
+                        .await
                     {
-                        Ok(count) => {
-                            stoa_gateway::metrics::record_route_reload("sighup", "success", count);
-                            info!(routes = count, "Route table reloaded via SIGHUP");
+                        Ok(result) => {
+                            info!(
+                                routes = result.routes_loaded,
+                                ack_status = result.ack_status,
+                                "Route table reloaded via SIGHUP"
+                            );
                         }
                         Err(e) => {
-                            stoa_gateway::metrics::record_route_reload("sighup", "error", 0);
                             error!(error = %e, "Route reload via SIGHUP failed");
                         }
                     }

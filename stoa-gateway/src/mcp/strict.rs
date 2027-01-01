@@ -1,74 +1,274 @@
 // Copyright 2026 STOA Platform Authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Inspect decoded map keys before any Value (including serde_json's private
-//! RawValue escape hatch) can consume them. Let serde enforce syntax, number
-//! range and its normal recursion limit, even after finding a duplicate.
+//! Inspect decoded keys before Value can interpret serde_json's private keys.
+//! serde_json owns the grammar, number range and depth limit. The visitor
+//! associates each numeric callback with its original token in input order.
 
 use axum::{
     response::{IntoResponse, Response},
     Json,
 };
 use serde::{
-    de::{DeserializeOwned, MapAccess, SeqAccess, Visitor},
-    Deserialize, Deserializer,
+    de::{DeserializeOwned, DeserializeSeed, Error, MapAccess, SeqAccess, Visitor},
+    Deserialize, Deserializer, Serialize,
 };
 use serde_json::{value::RawValue, Value};
-use std::{collections::HashSet, fmt};
+use std::{collections::BTreeMap, fmt};
 
-#[derive(Default)]
-struct Check {
-    ambiguous: bool,
-    items: Vec<Check>,
+#[derive(Clone, Default, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Exact {
+    #[default]
+    Null,
+    Bool(bool),
+    Text(String),
+    Number(Box<RawValue>),
+    Object(BTreeMap<String, Exact>),
+    Array(Vec<Exact>),
+    #[serde(skip)]
+    Ambiguous,
 }
 
-impl<'de> Deserialize<'de> for Check {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        d.deserialize_any(Keys)
+impl Exact {
+    fn ambiguous(&self) -> bool {
+        match self {
+            Self::Ambiguous => true,
+            Self::Object(m) => m.values().any(Self::ambiguous),
+            Self::Array(a) => a.iter().any(Self::ambiguous),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn get(&self, key: &str) -> Option<&Self> {
+        if let Self::Object(m) = self {
+            m.get(key)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn at(&self, index: usize) -> Option<&Self> {
+        if let Self::Array(a) = self {
+            a.get(index)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn scalar(&self) -> Option<String> {
+        match self {
+            Self::Text(s) => Some(s.clone()),
+            Self::Bool(b) => Some(b.to_string()),
+            Self::Number(n) => Some(n.get().to_owned()),
+            _ => None,
+        }
     }
 }
 
-struct Keys;
-impl<'de> Visitor<'de> for Keys {
-    type Value = Check;
+/// A forward-only cursor, independent of serde's lookahead. Skip quoted
+/// strings (including escaped quotes and digits in Unicode escapes). Each
+/// byte is visited at most once. This cursor never accepts JSON by itself.
+struct Numbers<'a>(&'a [u8]);
+impl Numbers<'_> {
+    fn next(&mut self) -> Option<&[u8]> {
+        while let Some((&c, tail)) = self.0.split_first() {
+            match c {
+                b'"' => {
+                    self.0 = tail;
+                    while let Some((&c, tail)) = self.0.split_first() {
+                        self.0 = tail;
+                        match c {
+                            b'\\' => self.0 = tail.get(1..)?,
+                            b'"' => break,
+                            _ => {}
+                        }
+                    }
+                }
+                b'-' | b'0'..=b'9' => {
+                    let len = self
+                        .0
+                        .iter()
+                        .take_while(|b| matches!(b, b'0'..=b'9' | b'+' | b'-' | b'.' | b'E' | b'e'))
+                        .count();
+                    let (number, rest) = self.0.split_at(len);
+                    self.0 = rest;
+                    return Some(number);
+                }
+                _ => self.0 = tail,
+            }
+        }
+        None
+    }
+    fn number<E: Error>(&mut self) -> Result<Exact, E> {
+        let invalid = || E::custom("Invalid numeric token");
+        let text = std::str::from_utf8(self.next().ok_or_else(invalid)?).map_err(|_| invalid())?;
+        RawValue::from_string(text.to_owned())
+            .map(Exact::Number)
+            .map_err(|_| invalid())
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for &mut Numbers<'_> {
+    type Value = Exact;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Exact, D::Error> {
+        d.deserialize_any(self)
+    }
+}
+impl<'de> Visitor<'de> for &mut Numbers<'_> {
+    type Value = Exact;
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("JSON")
     }
-    fn visit_unit<E>(self) -> Result<Check, E> {
-        Ok(Check::default())
+    fn visit_unit<E>(self) -> Result<Exact, E> {
+        Ok(Exact::Null)
     }
-    fn visit_bool<E>(self, _: bool) -> Result<Check, E> {
-        Ok(Check::default())
+    fn visit_bool<E>(self, v: bool) -> Result<Exact, E> {
+        Ok(Exact::Bool(v))
     }
-    fn visit_str<E>(self, _: &str) -> Result<Check, E> {
-        Ok(Check::default())
+    fn visit_str<E>(self, v: &str) -> Result<Exact, E> {
+        Ok(Exact::Text(v.to_owned()))
     }
-    fn visit_i64<E>(self, _: i64) -> Result<Check, E> {
-        Ok(Check::default())
+    fn visit_i64<E: Error>(self, _: i64) -> Result<Exact, E> {
+        self.number()
     }
-    fn visit_u64<E>(self, _: u64) -> Result<Check, E> {
-        Ok(Check::default())
+    fn visit_u64<E: Error>(self, _: u64) -> Result<Exact, E> {
+        self.number()
     }
-    fn visit_f64<E>(self, _: f64) -> Result<Check, E> {
-        Ok(Check::default())
+    fn visit_f64<E: Error>(self, _: f64) -> Result<Exact, E> {
+        self.number()
     }
 
-    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Check, M::Error> {
-        let mut keys = HashSet::new();
-        let mut check = Check::default();
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Exact, M::Error> {
+        let mut keys = BTreeMap::new();
+        let mut ambiguous = false;
         while let Some(key) = map.next_key::<String>()? {
-            check.ambiguous |= key.starts_with("$serde_json::private::") || !keys.insert(key);
-            check.ambiguous |= map.next_value::<Check>()?.ambiguous;
+            let value = map.next_value_seed(&mut *self)?;
+            ambiguous |=
+                key.starts_with("$serde_json::private::") || keys.insert(key, value).is_some();
         }
-        Ok(check)
+        Ok(if ambiguous {
+            Exact::Ambiguous
+        } else {
+            Exact::Object(keys)
+        })
     }
-    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Check, S::Error> {
-        let mut check = Check::default();
-        while let Some(item) = seq.next_element::<Check>()? {
-            check.ambiguous |= item.ambiguous;
-            check.items.push(item);
+    fn visit_seq<S: SeqAccess<'de>>(self, mut seq: S) -> Result<Exact, S::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(&mut *self)? {
+            items.push(item)
         }
-        Ok(check)
+        Ok(Exact::Array(items))
+    }
+}
+
+fn read(bytes: &[u8]) -> serde_json::Result<Exact> {
+    let mut de = serde_json::Deserializer::from_slice(bytes);
+    let mut cursor = Numbers(bytes);
+    let tree = (&mut cursor).deserialize(&mut de)?;
+    de.end()?;
+    if cursor.next().is_some() {
+        return Err(serde_json::Error::custom("Unexpected numeric token"));
+    }
+    Ok(tree)
+}
+
+#[derive(Clone, Default)]
+pub struct ToolArguments {
+    value: Value,
+    exact: Exact,
+}
+
+impl Serialize for ToolArguments {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.exact.serialize(serializer)
+    }
+}
+
+impl ToolArguments {
+    pub(crate) fn value(&self) -> &Value {
+        &self.value
+    }
+    pub(crate) fn exact(&self) -> &Exact {
+        &self.exact
+    }
+    pub(crate) fn digest(&self) -> std::io::Result<String> {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write as _;
+        let mut hex = String::with_capacity(64);
+        for byte in Sha256::digest(serde_json::to_vec(self)?) {
+            write!(hex, "{byte:02x}").expect("writing to a string");
+        }
+        Ok(hex)
+    }
+
+    pub(crate) fn rewritten(&self) -> bool {
+        match (serde_json::to_vec(self), serde_json::to_vec(&self.value)) {
+            (Ok(exact), Ok(normal)) => exact != normal,
+            _ => true,
+        }
+    }
+
+    /// The scanner redacts strings only. Keep numeric tokens only at their
+    /// original locations. Fail closed if a future scanner changes shape or
+    /// replaces a number by another number without supplying its spelling.
+    pub(crate) fn redacted(&self, value: Value) -> Option<Self> {
+        fn replace(tree: &mut Exact, old: &Value, new: &Value) -> Option<()> {
+            match (tree, old, new) {
+                (slot, _, Value::String(s)) => *slot = Exact::Text(s.clone()),
+                (Exact::Object(m), Value::Object(a), Value::Object(b)) if a.len() == b.len() => {
+                    for (k, v) in m {
+                        replace(v, a.get(k)?, b.get(k)?)?;
+                    }
+                }
+                (Exact::Array(items), Value::Array(a), Value::Array(b)) if a.len() == b.len() => {
+                    for (i, v) in items.iter_mut().enumerate() {
+                        replace(v, a.get(i)?, b.get(i)?)?;
+                    }
+                }
+                (_, a, b) if a == b => {}
+                _ => return None,
+            }
+            Some(())
+        }
+        let mut exact = self.exact.clone();
+        replace(&mut exact, &self.value, &value)?;
+        Some(Self { value, exact })
+    }
+}
+
+impl Exact {
+    pub(crate) fn arguments(&self, value: Value) -> Option<ToolArguments> {
+        let exact = match self.get("arguments") {
+            Some(tree) => tree.clone(),
+            None if value.is_null() => Self::Null,
+            None => return None,
+        };
+        ToolArguments::bind(value, exact)
+    }
+
+    /// Internal tool calls (e.g. composition steps) have only generated
+    /// Values. They cannot construct wire arguments or enter A2 admission.
+    pub(crate) fn generated(value: &Value) -> serde_json::Result<Self> {
+        let tree = read(&serde_json::to_vec(value)?)?;
+        if tree.ambiguous() {
+            return Err(serde_json::Error::custom("Invalid generated arguments"));
+        }
+        Ok(tree)
+    }
+}
+impl ToolArguments {
+    fn bind(value: Value, exact: Exact) -> Option<Self> {
+        // Check the two decoders agree before exposing an immutable pair.
+        let decoded = serde_json::from_slice::<Value>(&serde_json::to_vec(&exact).ok()?).ok()?;
+        (decoded == value).then_some(Self { value, exact })
+    }
+
+    pub(crate) fn empty() -> Self {
+        Self {
+            value: Value::Object(Default::default()),
+            exact: Exact::Object(Default::default()),
+        }
     }
 }
 
@@ -90,11 +290,11 @@ pub(crate) fn valid_details(token: &str) -> bool {
     };
     serde_json::from_slice::<Payload>(&payload).is_ok_and(|p| {
         p.authorization_details
-            .is_none_or(|raw| serde_json::from_str::<Check>(raw.get()).is_ok_and(|c| !c.ambiguous))
+            .is_none_or(|raw| read(raw.get().as_bytes()).is_ok_and(|c| !c.ambiguous()))
     })
 }
 
-pub(crate) type Item = Result<Value, Option<Value>>;
+pub(crate) type Item = Result<(Value, ToolArguments), Option<Value>>;
 
 pub(crate) enum Rpc {
     Single(Item),
@@ -110,7 +310,7 @@ pub(crate) fn id(raw: &[u8]) -> Option<Value> {
         id: &'a RawValue,
     }
     let id = serde_json::from_slice::<Envelope>(raw).ok()?.id.get();
-    if serde_json::from_str::<Check>(id).ok()?.ambiguous {
+    if read(id.as_bytes()).ok()?.ambiguous() {
         return None;
     }
     serde_json::from_str(id).ok()
@@ -144,32 +344,53 @@ fn elements(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
 }
 
 pub(crate) fn rpc(bytes: &[u8]) -> serde_json::Result<Rpc> {
-    fn item(bytes: &[u8], check: Check) -> serde_json::Result<Item> {
-        if check.ambiguous {
+    fn item(bytes: &[u8], tree: Exact) -> serde_json::Result<Item> {
+        if tree.ambiguous() {
             return Ok(Err(id(bytes)));
         }
-        serde_json::from_slice(bytes).map(Ok)
+        let value: Value = serde_json::from_slice(bytes)?;
+        let arguments = match (
+            value.get("params").and_then(|p| p.get("arguments")),
+            tree.get("params").and_then(|p| p.get("arguments")),
+        ) {
+            (None, None) => ToolArguments::empty(),
+            (Some(v), Some(t)) => ToolArguments::bind(v.clone(), t.clone()).ok_or_else(invalid)?,
+            _ => return Err(invalid()),
+        };
+        Ok(Ok((value, arguments)))
     }
-    let check = serde_json::from_slice::<Check>(bytes)?;
-    if bytes.iter().find(|c| !c.is_ascii_whitespace()) == Some(&b'[') {
-        let raw = elements(bytes);
-        let items = raw
-            .zip(check.items)
-            .map(|(r, c)| item(r, c))
-            .collect::<Result<_, _>>()?;
-        Ok(Rpc::Batch(items))
-    } else {
-        item(bytes, check).map(Rpc::Single)
+    fn invalid() -> serde_json::Error {
+        serde_json::Error::custom("Invalid arguments")
+    }
+    match read(bytes)? {
+        Exact::Array(trees) => {
+            let mut raw = elements(bytes);
+            let mut items = Vec::with_capacity(trees.len());
+            for tree in trees {
+                items.push(item(raw.next().ok_or_else(invalid)?, tree)?);
+            }
+            if !items.is_empty() && raw.next().is_some() {
+                return Err(invalid());
+            }
+            Ok(Rpc::Batch(items))
+        }
+        tree => item(bytes, tree).map(Rpc::Single),
     }
 }
 
-pub(crate) fn rest<T: DeserializeOwned>(bytes: &[u8]) -> Result<Option<T>, Response> {
-    let Json(check) = Json::<Check>::from_bytes(bytes).map_err(IntoResponse::into_response)?;
-    if check.ambiguous {
+pub(crate) fn rest<T: DeserializeOwned>(bytes: &[u8]) -> Result<Option<(T, Exact)>, Response> {
+    let tree = read(bytes).map_err(|e| {
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            format!("Failed to parse the request body as JSON: {e}"),
+        )
+            .into_response()
+    })?;
+    if tree.ambiguous() {
         return Ok(None);
     }
     Json::<T>::from_bytes(bytes)
-        .map(|Json(t)| Some(t))
+        .map(|Json(t)| Some((t, tree)))
         .map_err(IntoResponse::into_response)
 }
 

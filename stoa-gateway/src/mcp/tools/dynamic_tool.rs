@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::mcp::strict::{Exact, ToolArguments};
 use async_trait::async_trait;
 use reqwest::Client;
 use serde_json::Value;
@@ -382,6 +383,32 @@ impl Tool for DynamicTool {
         ctx: &ToolContext,
         approval: Option<super::HumanApproval>,
     ) -> Result<ToolResult, ToolError> {
+        let exact = Exact::generated(&args)
+            .map_err(|_| ToolError::InvalidArguments("Invalid tool arguments".into()))?;
+        self.dispatch(exact, ctx, approval).await
+    }
+
+    fn preserves_literals(&self) -> bool {
+        true
+    }
+
+    async fn execute_exact(
+        &self,
+        args: &ToolArguments,
+        ctx: &ToolContext,
+        approval: Option<super::HumanApproval>,
+    ) -> Result<ToolResult, ToolError> {
+        self.dispatch(args.exact().clone(), ctx, approval).await
+    }
+}
+
+impl DynamicTool {
+    async fn dispatch(
+        &self,
+        args: Exact,
+        ctx: &ToolContext,
+        approval: Option<super::HumanApproval>,
+    ) -> Result<ToolResult, ToolError> {
         // Tenant isolation: CRD namespace must match caller tenant
         // Public tools (catalog API bridge) skip this check
         if !self.public && ctx.tenant_id != self.tenant_id {
@@ -399,7 +426,7 @@ impl Tool for DynamicTool {
         // Resolve the target before address validation, OAuth2 or request construction.
         let (final_url, remaining_args) = match &self.path_pattern {
             Some(pattern) => {
-                let (path, stripped) = substitute_path_pattern(pattern, args, &self.name)?;
+                let (path, stripped) = substitute_exact(pattern, args, &self.name)?;
                 let url = resolve_tool_url(&self.endpoint, pattern, &path).ok_or_else(|| {
                     ToolError::ExecutionFailed(
                         "Tool path does not apply to the configured endpoint prefix".to_string(),
@@ -412,7 +439,6 @@ impl Tool for DynamicTool {
 
         debug!(
             tool = %self.name,
-            endpoint = %final_url,
             method = %self.method,
             "Executing dynamic tool"
         );
@@ -473,14 +499,14 @@ impl Tool for DynamicTool {
             self.method.to_uppercase().as_str(),
             "POST" | "PUT" | "PATCH"
         );
-        if has_body && !remaining_args.is_null() {
+        if has_body && !matches!(remaining_args, Exact::Null) {
             req = req.json(&remaining_args);
         } else if !has_body {
             // GET/DELETE: surface remaining scalar args as query string.
-            if let Some(obj) = remaining_args.as_object() {
+            if let Exact::Object(obj) = &remaining_args {
                 let pairs: Vec<(String, String)> = obj
                     .iter()
-                    .filter_map(|(k, v)| value_to_query_string(v).map(|s| (k.clone(), s)))
+                    .filter_map(|(k, v)| v.scalar().map(|s| (k.clone(), s)))
                     .collect();
                 if !pairs.is_empty() {
                     req = req.query(&pairs);
@@ -619,23 +645,23 @@ fn append_normalized_path(url: &mut url::Url, suffix: &str) -> Option<()> {
 /// Returns the substituted path + remaining args (with matched keys removed).
 /// Non-object args with a non-empty pattern is an error. A missing required
 /// token is an error. Matched values are URL-encoded.
-fn substitute_path_pattern(
+fn substitute_exact(
     pattern: &str,
-    args: Value,
+    args: Exact,
     tool_name: &str,
-) -> Result<(String, Value), ToolError> {
+) -> Result<(String, Exact), ToolError> {
     let tokens = extract_path_tokens(pattern);
     if tokens.is_empty() {
         return Ok((pattern.to_string(), args));
     }
 
     let mut obj = match args {
-        Value::Object(map) => map,
-        Value::Null => serde_json::Map::new(),
-        other => {
+        Exact::Object(map) => map,
+        Exact::Null => Default::default(),
+        _ => {
             return Err(ToolError::ExecutionFailed(format!(
-                "Tool {} expects object args for path pattern {}, got {}",
-                tool_name, pattern, other
+                "Tool {} expects object args for path pattern {}",
+                tool_name, pattern
             )));
         }
     };
@@ -648,7 +674,7 @@ fn substitute_path_pattern(
                 tool_name, token
             ))
         })?;
-        let rendered = value_to_query_string(&value).ok_or_else(|| {
+        let rendered = value.scalar().ok_or_else(|| {
             ToolError::ExecutionFailed(format!(
                 "Tool {} path parameter {} must be scalar",
                 tool_name, token
@@ -659,9 +685,9 @@ fn substitute_path_pattern(
     }
 
     let remaining = if obj.is_empty() {
-        Value::Null
+        Exact::Null
     } else {
-        Value::Object(obj)
+        Exact::Object(obj)
     };
     Ok((substituted, remaining))
 }
@@ -687,16 +713,17 @@ fn extract_path_tokens(pattern: &str) -> Vec<String> {
     out
 }
 
-/// Render a scalar JSON value as a query-string-ready string.
-/// Returns `None` for objects/arrays (not supported in v1).
-fn value_to_query_string(value: &Value) -> Option<String> {
-    match value {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        Value::Bool(b) => Some(b.to_string()),
-        Value::Null => None,
-        Value::Array(_) | Value::Object(_) => None,
-    }
+#[cfg(test)]
+fn substitute_path_pattern(
+    pattern: &str,
+    args: Value,
+    tool_name: &str,
+) -> Result<(String, Value), ToolError> {
+    let (path, remaining) = substitute_exact(pattern, Exact::generated(&args).unwrap(), tool_name)?;
+    Ok((
+        path,
+        serde_json::from_slice(&serde_json::to_vec(&remaining).unwrap()).unwrap(),
+    ))
 }
 
 /// Create a ToolSchema from a serde_json::Value (CRD inputSchema field)

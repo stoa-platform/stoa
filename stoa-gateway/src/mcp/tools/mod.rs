@@ -319,6 +319,21 @@ pub trait Tool: Send + Sync {
         Ok(())
     }
 
+    /// Only tools which carry numeric tokens through dispatch may opt in.
+    fn preserves_literals(&self) -> bool {
+        false
+    }
+
+    async fn execute_exact(
+        &self,
+        args: &super::strict::ToolArguments,
+        ctx: &ToolContext,
+        approval: Option<HumanApproval>,
+    ) -> Result<ToolResult, ToolError> {
+        self.execute_with_approval(args.value().clone(), ctx, approval)
+            .await
+    }
+
     async fn execute_with_approval(
         &self,
         args: Value,

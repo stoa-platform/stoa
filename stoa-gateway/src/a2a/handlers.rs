@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use crate::auth::middleware::AuthenticatedUser;
 use crate::mcp::handlers::request_tool_context;
+use crate::mcp::strict::{Exact, ToolArguments};
 use crate::mcp::tools::ToolContent;
 use crate::state::AppState;
 
@@ -38,7 +39,7 @@ pub async fn a2a_handler(
     raw: crate::mcp::strict::JsonBytes,
 ) -> impl IntoResponse {
     let bytes = &raw.0;
-    let request = match crate::mcp::strict::rest::<JsonRpcRequest>(bytes) {
+    let (request, tree) = match crate::mcp::strict::rest::<JsonRpcRequest>(bytes) {
         Ok(Some(request)) => request,
         Err(response) => return response,
         Ok(None) => {
@@ -98,7 +99,15 @@ pub async fn a2a_handler(
 
     let (status, response) = match request.method.as_str() {
         "tasks/send" => {
-            handle_tasks_send_with_headers(&state, registry, &request, &headers, &owner).await
+            handle_tasks_send_with_headers(
+                &state,
+                registry,
+                &request,
+                &headers,
+                &owner,
+                tree.get("params"),
+            )
+            .await
         }
         "tasks/get" => (
             StatusCode::OK,
@@ -146,12 +155,12 @@ fn task_owner(
 }
 
 /// Extract a ToolInvocation from a message's Data parts, if present.
-fn extract_tool_invocation(message: &Message) -> Option<ToolInvocation> {
-    for part in &message.parts {
+fn extract_tool_invocation(message: &Message) -> Option<(usize, ToolInvocation)> {
+    for (index, part) in message.parts.iter().enumerate() {
         if let Part::Data { data } = part {
             if let Ok(invocation) = serde_json::from_value::<ToolInvocation>(data.clone()) {
                 if !invocation.tool.is_empty() {
-                    return Some(invocation);
+                    return Some((index, invocation));
                 }
             }
         }
@@ -166,9 +175,16 @@ async fn handle_tasks_send(
     registry: &super::registry::AgentRegistry,
     request: &JsonRpcRequest,
 ) -> JsonRpcResponse {
-    handle_tasks_send_with_headers(state, registry, request, &HeaderMap::new(), &test_owner())
-        .await
-        .1
+    handle_tasks_send_with_headers(
+        state,
+        registry,
+        request,
+        &HeaderMap::new(),
+        &test_owner(),
+        Some(&Exact::generated(&request.params).unwrap()),
+    )
+    .await
+    .1
 }
 
 #[cfg(test)]
@@ -203,6 +219,7 @@ async fn handle_tasks_send_with_headers(
     request: &JsonRpcRequest,
     headers: &HeaderMap,
     owner: &TaskOwner,
+    tree: Option<&Exact>,
 ) -> (StatusCode, JsonRpcResponse) {
     let params: TaskSendParams = match serde_json::from_value(request.params.clone()) {
         Ok(p) => p,
@@ -219,12 +236,25 @@ async fn handle_tasks_send_with_headers(
     };
 
     // Check for MCP tool invocation in message data parts
-    if let Some(invocation) = extract_tool_invocation(&params.message) {
+    if let Some((index, invocation)) = extract_tool_invocation(&params.message) {
+        let arguments = tree.and_then(|t| {
+            t.get("message")?
+                .get("parts")?
+                .at(index)?
+                .get("data")?
+                .arguments(invocation.arguments)
+        });
+        let Some(arguments) = arguments else {
+            return (
+                StatusCode::BAD_REQUEST,
+                JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, "Invalid arguments"),
+            );
+        };
         return handle_tool_bridge(
             state,
             registry,
             &params,
-            &invocation,
+            (&invocation.tool, &arguments),
             request,
             headers,
             owner,
@@ -252,13 +282,12 @@ async fn handle_tool_bridge(
     state: &AppState,
     registry: &super::registry::AgentRegistry,
     params: &TaskSendParams,
-    invocation: &ToolInvocation,
+    (name, arguments): (&str, &ToolArguments),
     request: &JsonRpcRequest,
     headers: &HeaderMap,
     owner: &TaskOwner,
 ) -> (StatusCode, JsonRpcResponse) {
-    let access =
-        request_tool_context(state, headers, &invocation.tool, &invocation.arguments).await;
+    let access = request_tool_context(state, headers, name, arguments).await;
     let (ctx, tool) = match access {
         Ok(authorized) => authorized,
         Err((status, message)) => {
@@ -284,7 +313,7 @@ async fn handle_tool_bridge(
         );
     }
 
-    let response = match tool.execute(invocation.arguments.clone(), &ctx).await {
+    let response = match tool.execute_exact(arguments, &ctx, None).await {
         Ok(result) => {
             let state = if result.is_error == Some(true) {
                 TaskState::Failed
@@ -322,7 +351,7 @@ async fn handle_tool_bridge(
                 history: vec![params.message.clone(), response_message],
                 artifacts: vec![Artifact {
                     name: Some("tool-result".to_string()),
-                    description: Some(format!("Result from MCP tool '{}'", invocation.tool)),
+                    description: Some(format!("Result from MCP tool '{}'", name)),
                     parts,
                     index: Some(0),
                     last_chunk: Some(true),
@@ -336,7 +365,7 @@ async fn handle_tool_bridge(
                 return (StatusCode::OK, store_error(request, e));
             }
 
-            info!(task_id = %task_id, tool = %invocation.tool, "A2A→MCP tool bridge completed");
+            info!(task_id = %task_id, tool = %name, "A2A→MCP tool bridge completed");
             JsonRpcResponse::success(
                 request.id.clone(),
                 serde_json::to_value(&task).unwrap_or_default(),
@@ -942,7 +971,7 @@ mod tests {
             }],
             metadata: Default::default(),
         };
-        let inv = extract_tool_invocation(&message).unwrap();
+        let (_, inv) = extract_tool_invocation(&message).unwrap();
         assert_eq!(inv.tool, "list-apis");
         assert_eq!(inv.arguments["tenant"], "acme");
     }
@@ -1071,6 +1100,7 @@ mod tests {
             &req,
             &HeaderMap::new(),
             &other_owner(),
+            Some(&Exact::generated(&req.params).unwrap()),
         )
         .await;
         assert!(resp.result.is_none());

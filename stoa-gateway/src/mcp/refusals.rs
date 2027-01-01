@@ -21,7 +21,7 @@ use serde_json::json;
 use super::handlers::{
     verified_tool_auth_context, AuthContext, InvokeMessage, ToolsCallRequest, DECISION_HEADER,
 };
-use crate::audit::decision_journal::{args_sha256, bounded, DecisionJournal, DecisionRecord};
+use crate::audit::decision_journal::{bounded, DecisionJournal, DecisionRecord};
 use crate::audit::AuditDecision;
 use crate::auth::middleware::AuthenticatedUser;
 use crate::metrics::DECISION_JOURNAL_SKIPPED_TOTAL;
@@ -80,13 +80,13 @@ pub(super) async fn duplicate(state: &AppState, auth: &AuthContext) -> Response 
 /// A refused batch has a reliable tool only for one unambiguous call.
 pub(super) fn rpc_tool_call(batch: &[super::strict::Item]) -> Option<ToolsCallRequest> {
     let mut calls = batch.iter().filter_map(|item| {
-        let Ok(request) = item else {
+        let Ok((request, arguments)) = item else {
             return Some(ToolsCallRequest::default());
         };
         let params = (request["method"] == "tools/call").then(|| &request["params"])?;
         Some(ToolsCallRequest {
             name: params["name"].as_str().unwrap_or_default().to_owned(),
-            arguments: params.get("arguments").cloned().unwrap_or(json!({})),
+            arguments: arguments.clone(),
         })
     });
     let first = calls.next()?;
@@ -108,14 +108,18 @@ async fn rest_tool_call(path: &str, body: Body) -> Option<ToolsCallRequest> {
 
 pub(crate) fn parse_rest_call(path: &str, body: &[u8]) -> Option<ToolsCallRequest> {
     if path == "/mcp/tools/call" {
-        return super::strict::rest(body).ok()?;
+        let (call, tree) = super::strict::rest::<super::handlers::WireCall>(body).ok()??;
+        return Some(ToolsCallRequest {
+            name: call.name,
+            arguments: tree.arguments(call.arguments)?,
+        });
     }
     match super::strict::rest(body).ok()?? {
-        InvokeMessage::Call(call) => Some(ToolsCallRequest {
+        (InvokeMessage::Call(call), tree) => Some(ToolsCallRequest {
             name: call.tool,
-            arguments: call.arguments,
+            arguments: tree.arguments(call.arguments)?,
         }),
-        InvokeMessage::Reply { .. } => None,
+        (InvokeMessage::Reply { .. }, _) => None,
     }
 }
 
@@ -154,7 +158,7 @@ async fn append(
     let (tool, arguments) = call.map_or_else(Default::default, |c| (c.name, c.arguments));
     let written = async {
         let record = DecisionRecord {
-            schema_version: 1,
+            schema_version: 2,
             decision_id,
             occurred_at: chrono::Utc::now(),
             outcome: AuditDecision::Deny,
@@ -164,7 +168,7 @@ async fn append(
             client: caller.map_or_else(String::new, |a| a.consumer_id.clone()),
             delegation_chain: caller.map_or_else(Vec::new, AuthContext::delegation_chain),
             tool: bounded(&tool),
-            args_sha256: args_sha256(arguments)?,
+            args_sha256: arguments.digest()?,
             policy_version: None,
         };
         journal.append_refusal(record).await

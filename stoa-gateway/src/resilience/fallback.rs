@@ -15,8 +15,8 @@
 //! STOA_FALLBACK_TIMEOUT_MS=5000
 //! ```
 
+use crate::mcp::strict::ToolArguments;
 use async_trait::async_trait;
-use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -91,7 +91,7 @@ pub trait FallbackAuthorizer: Send + Sync {
         &self,
         requested: &str,
         tool: &dyn Tool,
-        arguments: &Value,
+        arguments: &ToolArguments,
         ctx: &ToolContext,
     ) -> Result<(), String>;
 }
@@ -113,7 +113,7 @@ pub async fn execute_or_direct(
     circuit_breakers: &Arc<CircuitBreakerRegistry>,
     tool_registry: &Arc<ToolRegistry>,
     tool_name: &str,
-    arguments: Value,
+    arguments: &ToolArguments,
     caller: &FallbackCaller<'_>,
     primary_result: Result<ToolResult, ToolError>,
 ) -> Result<ToolResult, ToolError> {
@@ -152,7 +152,7 @@ pub async fn execute_or_direct(
         // A fallback target never bypasses the primary call's authorization
         if let Err(reason) = caller
             .authorizer
-            .authorize(fallback_name, fallback_tool.as_ref(), &arguments, ctx)
+            .authorize(fallback_name, fallback_tool.as_ref(), arguments, ctx)
             .await
         {
             warn!(
@@ -178,14 +178,15 @@ pub async fn execute_or_direct(
         }
 
         let timeout = fallback_chain.timeout();
-        let result = tokio::time::timeout(timeout, fallback_tool.execute(arguments.clone(), ctx))
-            .await
-            .unwrap_or_else(|_| {
-                Err(ToolError::UpstreamUnavailable(format!(
-                    "Fallback '{fallback_name}' timed out after {}ms",
-                    timeout.as_millis()
-                )))
-            });
+        let result =
+            tokio::time::timeout(timeout, fallback_tool.execute_exact(arguments, ctx, None))
+                .await
+                .unwrap_or_else(|_| {
+                    Err(ToolError::UpstreamUnavailable(format!(
+                        "Fallback '{fallback_name}' timed out after {}ms",
+                        timeout.as_millis()
+                    )))
+                });
         record_tool_result(&breaker, &result);
         match result {
             Ok(result) => {
@@ -224,7 +225,7 @@ mod tests {
     use crate::resilience::CircuitBreakerConfig;
     use crate::uac::Action;
     use async_trait::async_trait;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     // === Test tools ===
 
@@ -312,7 +313,7 @@ mod tests {
             &self,
             requested: &str,
             tool: &dyn Tool,
-            _: &Value,
+            _: &ToolArguments,
             _: &ToolContext,
         ) -> Result<(), String> {
             let listed = |name: &str| self.0.contains(&"*") || self.0.contains(&name);
@@ -405,7 +406,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &gate,
             ok_result,
         )
@@ -432,7 +433,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &caller(&ctx, &ALLOW_ALL),
             err_result,
         )
@@ -459,7 +460,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &caller(&ctx, &ALLOW_ALL),
             err_result,
         )
@@ -492,7 +493,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &caller(&ctx, &ALLOW_ALL),
             err_result,
         )
@@ -519,7 +520,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &caller(&ctx, &ALLOW_ALL),
             err_result,
         )
@@ -546,7 +547,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &caller(&ctx, &ALLOW_ALL),
             err_result,
         )
@@ -572,7 +573,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &gate,
             err_result,
         )
@@ -597,7 +598,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &gate,
             err_result,
         )
@@ -624,7 +625,7 @@ mod tests {
                 &cb,
                 &registry,
                 "tool_a",
-                json!({}),
+                &ToolArguments::empty(),
                 &gate,
                 Err(ToolError::ExecutionFailed("primary failed".into())),
             )
@@ -648,7 +649,7 @@ mod tests {
             &cb,
             &registry,
             "tool_a",
-            json!({}),
+            &ToolArguments::empty(),
             &gate,
             err_result,
         )
@@ -766,7 +767,7 @@ mod tests {
                 &cb,
                 &registry,
                 "fallback_label_primary",
-                json!({}),
+                &ToolArguments::empty(),
                 &gate,
                 Err(ToolError::ExecutionFailed("primary failed".into())),
             )

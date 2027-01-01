@@ -14,10 +14,9 @@ use super::{
     handlers::ToolsCallResponse,
     tools::{ToolContext, ToolError, ToolResult},
 };
-use crate::audit::decision_journal::args_sha256;
+use crate::mcp::strict::ToolArguments;
 use axum::http::{HeaderMap, StatusCode};
 use parking_lot::Mutex;
-use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -263,7 +262,7 @@ impl Store {
         headers: &HeaderMap,
         ctx: &ToolContext,
         tool: &str,
-        arguments: &Value,
+        arguments: &ToolArguments,
     ) -> Result<Lookup<'_>, Refusal> {
         #[cfg(test)]
         self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -287,7 +286,7 @@ impl Store {
         }
         let identity = (&ctx.tenant_id, &ctx.user_id, &ctx.consumer_id, tool, key);
         let id: Key = Sha256::digest(serde_json::to_vec(&identity).map_err(|_| HASH_ERROR)?).into();
-        let args = args_sha256(arguments.clone()).map_err(|_| HASH_ERROR)?;
+        let args = arguments.digest().map_err(|_| HASH_ERROR)?;
         let tenant: Key = Sha256::digest(&ctx.tenant_id).into();
         let memory = match &self.0 {
             Backend::Unconfigured => return Err(NOT_CONFIGURED),
@@ -489,7 +488,9 @@ mod tests {
         headers.insert(HEADER, key.parse().unwrap());
         let mut ctx = ctx_for_tenant("tenant");
         ctx.user_id = Some("user".into());
-        store.acquire(&headers, &ctx, "test", &Value::Null).await
+        store
+            .acquire(&headers, &ctx, "test", &ToolArguments::default())
+            .await
     }
 
     async fn reserve<'a>(store: &'a Store, key: &str) -> Reservation<'a> {
@@ -514,7 +515,9 @@ mod tests {
             ctx.consumer_id = client.into();
             ctx.user_id = user.map(String::from);
             assert!(matches!(
-                store.acquire(&headers, &ctx, "test", &Value::Null).await,
+                store
+                    .acquire(&headers, &ctx, "test", &ToolArguments::default())
+                    .await,
                 Err((
                     "idempotency_identity_incomplete",
                     StatusCode::BAD_REQUEST,

@@ -2137,7 +2137,7 @@ async fn decision_journal_correlates_allow_and_deny_before_execution() {
         assert_eq!(text.lines().count(), ids.len() + 1);
         let record: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
         assert_eq!(record["decision_id"], id);
-        assert_eq!(record["schema_version"], 1);
+        assert_eq!(record["schema_version"], 2);
         assert_eq!(record["outcome"], outcome);
         assert_eq!(record["tool"], name);
         assert_eq!(record["tenant_id"], "tenant-a");
@@ -4603,7 +4603,8 @@ async fn regression_a2a_alias_requires_both_allowlist_names() {
                 ..Default::default()
             },
         );
-        let result = request_tool_context(&state, &headers, "legacy_echo", &Value::Null).await;
+        let result =
+            request_tool_context(&state, &headers, "legacy_echo", &Default::default()).await;
         assert_eq!(
             result
                 .as_ref()
@@ -4614,7 +4615,7 @@ async fn regression_a2a_alias_requires_both_allowlist_names() {
         );
     }
     assert!(matches!(
-        request_tool_context(&state, &headers, "unknown_alias", &Value::Null).await,
+        request_tool_context(&state, &headers, "unknown_alias", &Default::default()).await,
         Err((StatusCode::NOT_FOUND, "Tool not found"))
     ));
 }
@@ -4770,7 +4771,7 @@ async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_alia
     state.tool_permissions = Some(Arc::new(permissions));
 
     let headers = HeaderMap::new();
-    let (_, tool) = request_tool_context(&state, &headers, "local_alias", &Value::Null)
+    let (_, tool) = request_tool_context(&state, &headers, "local_alias", &Default::default())
         .await
         .unwrap();
     assert_eq!(tool.name(), "local_tool");
@@ -4781,7 +4782,7 @@ async fn regression_a2a_bridge_rejects_foreign_dynamic_tools_and_unresolved_alia
         "dangling_alias",
         "undeclared_alias",
     ] {
-        let decision = request_tool_context(&state, &headers, name, &Value::Null).await;
+        let decision = request_tool_context(&state, &headers, name, &Default::default()).await;
         assert!(
             matches!(decision, Err((StatusCode::NOT_FOUND, "Tool not found"))),
             "expected the registered tenant to hide {name}"

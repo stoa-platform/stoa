@@ -33,6 +33,7 @@ use crate::control_plane::{
 use crate::federation::context::allows_tool_call as federation_allows_tool_call;
 use crate::federation::FederationCache;
 use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent, GuardrailPolicyStore};
+use crate::mcp::strict::ToolArguments;
 use crate::mcp::tools::{
     record_tool_result, Tool, ToolContext, ToolDefinition, ToolError, ToolRegistry,
 };
@@ -62,8 +63,14 @@ pub struct ToolsListResponse {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default)]
 pub struct ToolsCallRequest {
+    pub name: String,
+    pub arguments: ToolArguments,
+}
+
+#[derive(Deserialize)]
+pub(super) struct WireCall {
     pub name: String,
     #[serde(default)]
     pub arguments: Value,
@@ -131,7 +138,7 @@ impl AuthContext {
 
     /// Match one RFC 9396 entry against the canonical tool and the forwarded arguments.
     /// Omitted arguments are null for REST and A2A, {} for MCP JSON-RPC.
-    fn allows_tool_call(&self, tool: &dyn Tool, arguments: &Value) -> bool {
+    fn allows_tool_call(&self, tool: &dyn Tool, arguments: &ToolArguments) -> bool {
         let optional = !tool.requires_authorization_details();
         let Some(details) = &self.authorization_details else {
             return optional;
@@ -150,7 +157,10 @@ impl AuthContext {
         if calls.peek().is_none() {
             return optional;
         }
-        let Ok(hash) = crate::audit::decision_journal::args_sha256(arguments.clone()) else {
+        if !tool.preserves_literals() && arguments.rewritten() {
+            return false;
+        }
+        let Ok(hash) = arguments.digest() else {
             return false;
         };
         calls.any(|e| e["tool"] == tool.name() && e["args_sha256"] == hash)
@@ -251,7 +261,7 @@ pub(crate) async fn request_tool_context(
     state: &AppState,
     headers: &HeaderMap,
     tool_name: &str,
-    arguments: &Value,
+    arguments: &ToolArguments,
 ) -> Result<(ToolContext, Arc<dyn Tool>), AuthError> {
     let auth = extract_auth_context(state, headers).await?;
     // Resolve aliases before deciding so the canonical tool is what gets
@@ -599,7 +609,7 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         &self,
         requested: &str,
         tool: &dyn Tool,
-        arguments: &Value,
+        arguments: &ToolArguments,
         ctx: &ToolContext,
     ) -> Result<(), String> {
         // Approval of the primary operation never covers an alternate target.
@@ -900,7 +910,7 @@ pub async fn mcp_rest_tools_invoke(
     headers: HeaderMap,
     request: crate::mcp::strict::JsonBytes,
 ) -> impl IntoResponse {
-    let request = match super::strict::rest::<InvokeMessage>(&request.0) {
+    let (request, tree) = match super::strict::rest::<InvokeMessage>(&request.0) {
         Ok(Some(request)) => request,
         Ok(None) => return duplicate_body(&state, &headers, sender).await,
         Err(response) => return response,
@@ -927,9 +937,12 @@ pub async fn mcp_rest_tools_invoke(
         }
     };
     // Delegate to the existing mcp_tools_call pipeline via internal conversion
+    let Some(arguments) = tree.arguments(request.arguments) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let call_request = ToolsCallRequest {
         name: request.tool,
-        arguments: request.arguments,
+        arguments,
     };
     rest_call(state, sender, headers, call_request).await
 }
@@ -1013,6 +1026,7 @@ struct ToolDecision<'a> {
     state: &'a AppState,
     auth: &'a AuthContext,
     request: &'a ToolsCallRequest,
+    arguments: &'a ToolArguments,
     request_id: &'a str,
     policy_version: Option<u64>,
     approval_gated: bool,
@@ -1068,7 +1082,7 @@ fn idempotency_refusal(
 
 impl ToolDecision<'_> {
     async fn record(&self, reason: Option<&'static str>) -> std::io::Result<Option<DecisionMeta>> {
-        use crate::audit::decision_journal::{args_sha256, bounded, DecisionRecord};
+        use crate::audit::decision_journal::{bounded, DecisionRecord};
         use crate::audit::AuditDecision;
 
         let decision_id = uuid::Uuid::new_v4();
@@ -1079,7 +1093,7 @@ impl ToolDecision<'_> {
         let auth = self.auth;
         journal
             .append(DecisionRecord {
-                schema_version: 1,
+                schema_version: 2,
                 decision_id,
                 occurred_at: chrono::Utc::now(),
                 outcome: if reason.is_some() {
@@ -1093,7 +1107,7 @@ impl ToolDecision<'_> {
                 client: auth.consumer_id.clone(),
                 delegation_chain: auth.delegation_chain(),
                 tool: bounded(&self.request.name),
-                args_sha256: args_sha256(self.request.arguments.clone())?,
+                args_sha256: self.arguments.digest()?,
                 policy_version: self.policy_version,
             })
             .await?;
@@ -1202,12 +1216,24 @@ pub async fn mcp_tools_call(
     headers: HeaderMap,
     request: crate::mcp::strict::JsonBytes,
 ) -> Response {
-    let request = match super::strict::rest::<ToolsCallRequest>(&request.0) {
+    let (request, tree) = match super::strict::rest::<WireCall>(&request.0) {
         Ok(Some(request)) => request,
         Ok(None) => return duplicate_body(&state, &headers, sender).await,
         Err(response) => return response,
     };
-    rest_call(state, sender, headers, request).await
+    let Some(arguments) = tree.arguments(request.arguments) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    rest_call(
+        state,
+        sender,
+        headers,
+        ToolsCallRequest {
+            name: request.name,
+            arguments,
+        },
+    )
+    .await
 }
 
 async fn rest_call(
@@ -1354,6 +1380,7 @@ async fn mcp_tools_call_inner(
         state: &state,
         auth: &auth,
         request: &request,
+        arguments: &request.arguments,
         request_id: &request_id,
         policy_version: None,
         approval_gated: false,
@@ -1713,7 +1740,7 @@ async fn mcp_tools_call_inner(
         crate::guardrails::check_request_with_metric_events(
             &guardrails_cfg,
             &request.name,
-            &request.arguments,
+            request.arguments.value(),
         );
     record_mcp_guardrail_metric_events(&deployment_mode, &guardrail_metric_events);
     let arguments = match guardrails_outcome {
@@ -1726,7 +1753,19 @@ async fn mcp_tools_call_inner(
             warn!(tool = %request.name, "PII detected and redacted in arguments");
             tracing::Span::current().record("guardrails.action", "pii-redacted");
             guardrail_action = Some("pii-redacted");
-            redacted
+            let Some(masked) = request.arguments.redacted(redacted) else {
+                drop(_guardrails_span);
+                let empty = ToolArguments::default();
+                decision.arguments = &empty;
+                return decision
+                    .deny(
+                        "authorization_details_mismatch",
+                        StatusCode::FORBIDDEN,
+                        "Tool call not authorized",
+                    )
+                    .await;
+            };
+            masked
         }
         crate::guardrails::GuardrailsOutcome::Sensitive { rule, category } => {
             metrics::record_guardrails_content_filter("sensitive", category);
@@ -1776,6 +1815,7 @@ async fn mcp_tools_call_inner(
             return Ok(resp);
         }
     };
+    decision.arguments = &arguments;
     drop(_guardrails_span);
 
     // CAB-1337 Phase 2: Token budget pre-execution check
@@ -1807,7 +1847,7 @@ async fn mcp_tools_call_inner(
             }
             crate::guardrails::BudgetStatus::OK => {}
         }
-        let input_tokens = crate::guardrails::estimate_json(&arguments);
+        let input_tokens = crate::guardrails::estimate_json(arguments.value());
         tracker.record_usage(&auth.tenant_id, input_tokens);
         metrics::record_token_budget_usage(&auth.tenant_id, "input", input_tokens);
     }
@@ -1905,7 +1945,11 @@ async fn mcp_tools_call_inner(
 
     let _opa_span = tracing::info_span!("policy.opa", otel.kind = "internal").entered();
     let t_policy_start = Instant::now();
-    let rights = source_rights::context(state.source_rights_trust.as_deref(), &headers, &arguments);
+    let rights = source_rights::context(
+        state.source_rights_trust.as_deref(),
+        &headers,
+        arguments.value(),
+    );
     if let Err(e) = check_tool_policy_with(&state.uac_enforcer, tool.as_ref(), &ctx, rights, false)
     {
         let t_gateway = start.elapsed().as_millis() as u64;
@@ -2050,7 +2094,7 @@ async fn mcp_tools_call_inner(
         let cache_result = async {
             state
                 .semantic_cache
-                .get(&request.name, &auth.tenant_id, &request.arguments)
+                .get(&request.name, &auth.tenant_id, &arguments)
                 .await
         }
         .instrument(tracing::info_span!(
@@ -2157,7 +2201,7 @@ async fn mcp_tools_call_inner(
             return Ok(idempotency_refusal(refusal, &auth.tenant_id, meta));
         }
     }
-    let execution = tool.execute_with_approval(arguments.clone(), &ctx, approval);
+    let execution = tool.execute_exact(&arguments, &ctx, approval);
     let primary_result = match &reservation {
         Some(idempotency::Reservation::Postgres(_)) => {
             idempotency::bounded_postgres_execution(execution).await
@@ -2179,7 +2223,7 @@ async fn mcp_tools_call_inner(
             &state.circuit_breakers,
             &state.tool_registry,
             &request.name,
-            arguments,
+            &arguments,
             &FallbackCaller {
                 ctx: &ctx,
                 authorizer: &FallbackRequestAuthorizer {
@@ -2268,7 +2312,7 @@ async fn mcp_tools_call_inner(
                         async {
                             state
                                 .semantic_cache
-                                .put(&request.name, &auth.tenant_id, &request.arguments, json_val)
+                                .put(&request.name, &auth.tenant_id, &arguments, json_val)
                                 .await;
                         }
                         .instrument(tracing::info_span!(

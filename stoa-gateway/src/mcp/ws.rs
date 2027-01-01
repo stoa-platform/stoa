@@ -1,7 +1,7 @@
 //! MCP WebSocket Transport (CAB-1345)
 //!
 //! Provides full-duplex WebSocket transport for MCP alongside SSE.
-//! Reuses `process_single_request()` from SSE for JSON-RPC dispatch.
+//! Reuses `process_ws_request()` from SSE for JSON-RPC dispatch.
 //!
 //! Auth: Bearer token from `Authorization` header (non-browser) or
 //! `Sec-WebSocket-Protocol: mcp-auth.<token>` subprotocol (browser).
@@ -35,7 +35,7 @@ use crate::mcp::handlers::{extract_auth_context, AuthContext};
 use crate::mcp::pending_requests::{PendingRequestTracker, ServerRequestResult};
 use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::sse::{
-    extract_bearer_token, process_single_request, JsonRpcRequest, JsonRpcResponse, SseQueryParams,
+    extract_bearer_token, process_ws_request, JsonRpcRequest, JsonRpcResponse, SseQueryParams,
 };
 use crate::mcp::strict::{self, Rpc};
 use crate::metrics;
@@ -117,7 +117,7 @@ fn insert_identity_headers(headers: &mut HeaderMap, claims: &Claims) -> Result<S
 /// Main WebSocket connection loop.
 ///
 /// Uses `tokio::select!` with 3 branches:
-/// 1. Inbound client messages → parse JSON-RPC → dispatch via `process_single_request`
+/// 1. Inbound client messages → parse JSON-RPC → dispatch via `process_ws_request`
 /// 2. Outbound server notifications → forward as Text
 /// 3. Periodic ping → keepalive
 async fn handle_ws_connection(
@@ -336,7 +336,7 @@ pub(super) async fn handle_ws_text_message(
     let auth = authorized.map_err(|(_, message)| {
         let error = |item: &strict::Item| {
             let id = match item {
-                Ok(v) => v.get("id").cloned(),
+                Ok((v, _)) => v.get("id").cloned(),
                 Err(id) => id.clone(),
             };
             JsonRpcResponse::error(id, -32001, message)
@@ -366,7 +366,7 @@ pub(super) async fn handle_ws_text_message(
             let response = super::sse::duplicate_reply(state, &auth, id).await;
             Ok(Some(serde_json::to_string(&response).unwrap_or_default()))
         }
-        Ok(Rpc::Single(Ok(value))) => {
+        Ok(Rpc::Single(Ok((value, arguments)))) => {
             if is_server_request_response(&value)
                 && try_resolve_response(&value, &state.pending_requests, session_id)
             {
@@ -377,7 +377,7 @@ pub(super) async fn handle_ws_text_message(
             match serde_json::from_value::<JsonRpcRequest>(value) {
                 Ok(req) => {
                     let method = req.method.clone();
-                    let resp = process_single_request(state, headers, &params, req).await;
+                    let resp = process_ws_request(state, headers, &params, req, arguments).await;
                     metrics::track_ws_message("outbound", &method);
                     Ok(Some(serde_json::to_string(&resp).unwrap_or_default()))
                 }
@@ -412,7 +412,7 @@ async fn handle_ws_batch(
 ) -> Vec<JsonRpcResponse> {
     let mut responses = Vec::with_capacity(items.len());
     for item in items {
-        let item = match item {
+        let (item, arguments) = match item {
             Ok(v) => v,
             Err(id) => {
                 responses.push(super::sse::duplicate_reply(state, auth, id).await);
@@ -421,7 +421,7 @@ async fn handle_ws_batch(
         };
         match serde_json::from_value::<JsonRpcRequest>(item) {
             Ok(req) => {
-                let resp = process_single_request(state, headers, params, req).await;
+                let resp = process_ws_request(state, headers, params, req, arguments).await;
                 responses.push(resp);
             }
             Err(e) => {

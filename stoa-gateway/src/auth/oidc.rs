@@ -691,6 +691,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_oidc_issuer_mismatch_rejects_token_signed_by_its_key() {
+        use crate::auth::jwt::{tests::mcp_test_mint, JwtError, JwtValidator};
+
+        let server = wiremock::MockServer::start().await;
+        let provider = internal_transport_provider(&server);
+        let audience = provider.audience().to_string();
+        let validator = JwtValidator::new(provider);
+        // Canonical claims, signed by the key that the mismatched document publishes.
+        let token = mcp_test_mint(CANONICAL_ISSUER, serde_json::json!({"aud": audience}));
+
+        serve_issuer(&server, "http://issuer.example/realms/stoa").await;
+        let result = validator.validate(&token).await;
+        assert!(
+            matches!(
+                result,
+                Err(JwtError::OidcError(OidcError::InvalidIssuer { .. }))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(request_counts(&server).await, (1, 0));
+
+        // Same token, same key: only the declared issuer caused the rejection.
+        serve_issuer(&server, CANONICAL_ISSUER).await;
+        let claims = validator.validate(&token).await.expect("valid token");
+        assert_eq!(claims.iss, CANONICAL_ISSUER);
+        assert_eq!(request_counts(&server).await, (1, 1));
+    }
+
+    #[tokio::test]
     async fn regression_oidc_issuer_mismatch_keeps_validated_keys() {
         let server = wiremock::MockServer::start().await;
         let provider = internal_transport_provider(&server);

@@ -802,6 +802,7 @@ mod tests {
     #[tokio::test]
     async fn regression_oidc_provider_failure_details_stay_out_of_response() {
         use crate::auth::oidc::{OidcProvider, OidcProviderConfig};
+        use crate::control_plane::tool_proxy::tests::closed_url;
         use axum::{routing::get, Router};
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use tower::ServiceExt;
@@ -823,7 +824,7 @@ mod tests {
             .join(".");
 
         // An issuer mismatch, then a transport error carrying the internal address.
-        for internal in [server.uri(), "http://127.0.0.1:1".to_string()] {
+        for internal in [server.uri(), closed_url()] {
             let provider = OidcProvider::new(OidcProviderConfig {
                 issuer_url: "https://canonical.example/realms/stoa".into(),
                 internal_base_url: Some(internal),

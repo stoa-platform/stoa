@@ -544,7 +544,10 @@ jobs:
               fail "Prometheus did not observe the tenant tool counter"
             }
             metric='stoa_mcp_tools_calls_total{tenant_id="demo-tenant",tool="demo_httpbin_get"}'
-            wait_for_calls "sum($metric)"
+            # A cache hit is a separate series from the initial success.
+            # Establish both before measuring the next call.
+            run_smoke MCP AT-MCP
+            wait_for_calls "sum($metric) >= 2"
             run_smoke MCP AT-MCP
             wait_for_calls "sum(increase(${metric}[1h]))"
           fi

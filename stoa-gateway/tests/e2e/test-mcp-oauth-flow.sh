@@ -164,12 +164,17 @@ if [ -n "$AUTH_SERVER" ]; then
   AUTH_METHODS=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(','.join(d.get('token_endpoint_auth_methods_supported',[])))" 2>/dev/null || echo "")
   PKCE=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(','.join(d.get('code_challenge_methods_supported',[])))" 2>/dev/null || echo "")
 
-  # RFC 8414 section 3.3: a different issuer makes the metadata unusable
+  # RFC 8414 section 3.3: metadata from a different issuer must not be used, so
+  # stop before any request to the endpoints it names.
   ISSUER=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('issuer',''))" 2>/dev/null || echo "")
   if [ "$ISSUER" = "$AUTH_SERVER" ]; then
     pass "issuer → ${ISSUER} (matches authorization_servers)"
   else
     fail "issuer → ${ISSUER} (expected ${AUTH_SERVER})"
+    echo ""
+    echo "🔴 Issuer mismatch: metadata rejected, flow stopped."
+    echo "Results: ${PASS} passed, ${FAIL} failed, ${WARN} warnings"
+    exit 1
   fi
 
   if [ -n "$TOKEN_EP" ]; then

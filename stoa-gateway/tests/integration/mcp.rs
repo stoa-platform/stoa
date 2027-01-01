@@ -312,6 +312,17 @@ async fn regression_path_prefix_is_part_of_the_metadata_path() {
     assert!(body.contains(r#""https://gw.example/api/oauth/token""#));
 }
 
+/// The slash ending the setting is part of the root resource identifier.
+#[tokio::test]
+async fn regression_root_metadata_path_keeps_the_final_slash() {
+    let base = "https://gw.example/team/api/";
+    let app = TestApp::with_config(public_url(Some(base)));
+    let url = format!("https://gw.example{PRM}/team/api/");
+    assert_describes(&app, &url, base, "https://gw.example/team/api").await;
+    let (status, _) = app.get(&format!("{PRM}/team/api")).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
 /// Without a JWT validator, and on dynamic routes, the challenge was a bare `Bearer`.
 #[tokio::test]
 async fn regression_non_mcp_challenges_point_to_the_root_document() {
@@ -361,6 +372,9 @@ async fn regression_discovery_requires_a_valid_public_url() {
         Some("http://gw.example"),
         Some("https:///gw.example"),
         Some("https://gw.example?a=b"),
+        Some("https://gw.example/api/%"),
+        Some("https://gw.example/api/%1"),
+        Some("https://gw.example/api/%ZZ"),
     ] {
         let app = TestApp::with_config(public_url(url));
         for path in [

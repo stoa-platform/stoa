@@ -71,9 +71,17 @@ impl<'a> PublicBase<'a> {
             || port
                 .strip_prefix(':')
                 .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        // RFC 3986 section 2.1: the parser keeps a malformed escape as it is.
+        let valid_escapes = path.split('%').skip(1).all(|after| {
+            after
+                .as_bytes()
+                .get(..2)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit))
+        });
         // Also refuses credentials (not part of the host), dot segments and any
         // character needing encoding, quotes included.
         let valid = valid_port
+            && valid_escapes
             && (path.is_empty() || path == url.path())
             && url.query().is_none()
             && url.fragment().is_none();
@@ -200,8 +208,8 @@ pub async fn protected_resource_metadata(
 /// GET /.well-known/oauth-protected-resource/<mcp path>
 ///
 /// RFC 9728 section 3.1. With a path prefix in the public base URL, the prefix
-/// comes first, and alone it names the root document. The raw path is compared,
-/// so encoded variants are unknown.
+/// comes first. Alone, with the final slash of the setting if any, it names the
+/// root document. The raw path is compared, so encoded variants are unknown.
 pub async fn mcp_resource_metadata(
     State(state): State<AppState>,
     uri: Uri,
@@ -212,7 +220,7 @@ pub async fn mcp_resource_metadata(
         .strip_prefix(PROTECTED_RESOURCE)
         .and_then(|path| path.strip_prefix(base.prefix))
         .ok_or(StatusCode::NOT_FOUND)?;
-    if path.is_empty() || path == base.root_suffix() {
+    if path == base.root_suffix() {
         return Ok(resource_document(&base, base.raw));
     }
     if !MCP_RESOURCE_PATHS.contains(&path) {
@@ -404,6 +412,8 @@ mod tests {
             ("https://[::1]:8080", "https://[::1]:8080", ""),
             ("https://gw.test/api", "https://gw.test", "/api"),
             ("https://gw.test/a/b/", "https://gw.test", "/a/b"),
+            ("https://gw.test/a%2Fb", "https://gw.test", "/a%2Fb"),
+            ("https://gw.test/a%2fb/", "https://gw.test", "/a%2fb"),
         ] {
             let raw = url;
             let expected = PublicBase {
@@ -445,6 +455,11 @@ mod tests {
             "https://gw.test/\"x",
             "https://gw.test/a b",
             "https://gw.test/a/../b",
+            "https://gw.test/%",
+            "https://gw.test/%1",
+            "https://gw.test/%ZZ",
+            "https://gw.test/%1/a",
+            "https://gw.test/%2F%ZZ/",
         ] {
             assert_eq!(PublicBase::parse(url), None, "{url}");
         }

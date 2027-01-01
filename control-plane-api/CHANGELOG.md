@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.30.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.29.0...control-plane-api-v1.30.0) (2027-01-01)
+
+
+### Features
+
+* **gateway:** enforce RFC 9396 authorization_details on MCP tools ([2aa1cb1](https://github.com/stoa-platform/stoa/commit/2aa1cb1cddfbfacb991966170a18f950822ed933))
+* **gateway:** enforce RFC 9396 authorization_details on MCP tools ([fab673c](https://github.com/stoa-platform/stoa/commit/fab673cf71cd5214320c1c41cd1bf6bdd29f2f3b))
+* **gateway:** enforce RFC 9470 step-up auth on MCP tools ([515fdee](https://github.com/stoa-platform/stoa/commit/515fdee8c070f6c2d376b4016b5e973bacddfe01))
+* **gateway:** enforce RFC 9470 step-up auth on MCP tools ([5a8560b](https://github.com/stoa-platform/stoa/commit/5a8560bb73644c107aed9b495b60a4efaef28f32))
+
+
+### Bug Fixes
+
+* **connect:** remove undeployed APIs from webMethods ([3e20954](https://github.com/stoa-platform/stoa/commit/3e209541f3c68d84958af6f87e8b79cb5c4dcf19))
+
 ## [1.29.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.28.0...control-plane-api-v1.29.0) (2026-12-31)
 
 

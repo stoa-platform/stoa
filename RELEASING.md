@@ -26,11 +26,25 @@ requests are never released individually.
 
 - Every pull request that changes user-facing behaviour adds a line to the
   **Unreleased** section of [CHANGELOG.md](CHANGELOG.md), under `Added`,
-  `Fixed`, `Security` or `Breaking changes`. Internal changes (CI, tests,
-  refactoring) need no entry.
+  `Changed`, `Fixed`, `Security` or `Breaking changes`. Internal changes (CI,
+  tests, refactoring) need no entry.
 - release-please is configured to open per-component release pull requests
   from conventional commits. Merging one bumps that component's version, tag
   and `CHANGELOG.md` only; it is not a platform release.
+  Release Please creates the component's GitHub Release as a draft.
+  A maintainer reviews and publishes it after the workflow succeeds.
+
+### Preparing the release notes
+
+1. Review the **Unreleased** section of [CHANGELOG.md](CHANGELOG.md) and
+   compare it with the pull requests merged since the last platform release.
+2. Add missing user-visible changes and remove purely internal changes.
+3. Check that every breaking change appears under `Breaking changes` with
+   the action users must take.
+4. If the release includes a breaking change or requires manual action, copy
+   the relevant templates from `docs/releases/_template/` to
+   `docs/releases/vX.Y.Z/`. Otherwise, the changelog section is enough.
+5. Use the changelog section as the only source for the GitHub Release notes.
 
 ### Cutting a platform release
 
@@ -45,17 +59,35 @@ requests are never released individually.
    git push origin vX.Y.0
    ```
 
-3. The `v*` tag triggers the Release workflow. It stops before creating the
-   GitHub Release if the tagged commit is not on `main`, or if the tag is
-   lightweight, unsigned or not verified by GitHub, then creates the release
-   with its SBOM. The tag also triggers the Docker publish workflow, which
-   builds, signs and pushes the images for every service.
-4. Replace the generated release notes with the new CHANGELOG section, copied
-   verbatim into a file:
+3. The `v*` tag triggers the `Release` workflow. It checks that the tagged
+   commit is on `main` and that the tag is annotated, signed and verified by
+   GitHub. If these checks pass, it publishes the GitHub Release with generated
+   notes and the SBOM attached.
+4. As soon as the workflow finishes, copy the new changelog section verbatim
+   into `release-notes.md`. Return the release to draft and replace the
+   generated notes in one command.
 
    ```bash
-   gh release edit vX.Y.0 --notes-file release-notes.md
+   gh release edit vX.Y.0 --draft --notes-file release-notes.md
    ```
+
+5. Review the draft, then publish it from your own maintainer account.
+
+   ```bash
+   gh release edit vX.Y.0 --draft=false
+   ```
+
+6. Publishing the release triggers `Publish Docker Images` through the
+   `release` event of type `published`. Before announcing the release, verify
+   that the workflow started for this tag and successfully built, signed and
+   pushed the images for every service. If it did not start or failed, hold
+   the announcement and open a separate issue for the workflow.
+
+The `Release` workflow publishes the initial release with its automatic
+`GITHUB_TOKEN`. GitHub Actions generally skips workflows triggered by events
+from this token, which is why a maintainer republishes the release. A manual
+run of `Publish Docker Images` skips the SemVer image tags because the
+workflow enables them only for the `release` event.
 
 ### Signed tags
 
@@ -158,7 +190,7 @@ Each release produces:
 
 | Artifact | Location |
 |----------|----------|
-| Docker images | `ghcr.io/stoa-platform/*:vX.Y.Z` |
+| Docker images | `ghcr.io/stoa-platform/*:X.Y.Z` |
 | SBOM | Attached to the GitHub Release and to Docker images (SPDX) |
 | Image signatures | Cosign keyless (GitHub OIDC) |
 | Tag signatures | GPG or SSH, verified by GitHub |
@@ -184,13 +216,13 @@ Release Please run has succeeded.
 cosign verify \
   --certificate-identity-regexp="https://github.com/stoa-platform/*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
-  ghcr.io/stoa-platform/control-plane-api:v2.3.0
+  ghcr.io/stoa-platform/control-plane-api:X.Y.Z
 ```
 
 ### Verify SBOM
 
 ```bash
-cosign download sbom ghcr.io/stoa-platform/control-plane-api:v2.3.0
+cosign download sbom ghcr.io/stoa-platform/control-plane-api:X.Y.Z
 ```
 
 ### Verify SBOM Attestation
@@ -200,7 +232,7 @@ cosign verify-attestation \
   --certificate-identity-regexp="https://github.com/stoa-platform/*" \
   --certificate-oidc-issuer="https://token.actions.githubusercontent.com" \
   --type spdxjson \
-  ghcr.io/stoa-platform/control-plane-api:v2.3.0
+  ghcr.io/stoa-platform/control-plane-api:X.Y.Z
 ```
 
 ## Release Checklist
@@ -218,7 +250,7 @@ cosign verify-attestation \
 ```bash
 # Via kubectl
 kubectl set image deployment/control-plane-api \
-  control-plane-api=ghcr.io/stoa-platform/control-plane-api:v2.2.0
+  control-plane-api=ghcr.io/stoa-platform/control-plane-api:X.Y.Z
 
 # Via Helm
 helm rollback stoa-prod 1
@@ -249,3 +281,4 @@ helm upgrade --install stoa-dev ./charts/stoa-platform \
 |------|-----------|
 | Platform release (`vX.Y.0`) | One per milestone, at most one per month |
 | Out-of-band patch (`vX.Y.Z`) | Only for security or data-loss fixes that cannot wait |
+| Component release (`<component>-vX.Y.Z`) | No fixed date. `Release Please` refreshes release pull requests every two hours. A maintainer decides when to merge. |

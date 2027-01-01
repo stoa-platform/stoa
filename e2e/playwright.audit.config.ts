@@ -65,6 +65,11 @@ export default defineConfig({
       dependencies: ['audit-security'],
     },
     {
+      name: 'audit-observability-live',
+      testMatch: /audit-phase7-observability-live\.spec\.ts/,
+      use: { ...devices['Desktop Chrome'], trace: 'off', screenshot: 'off', locale: 'en-US' },
+    },
+    {
       name: 'audit-guardrails',
       testMatch: /audit-phase5-guardrails\.spec\.ts/,
       use: { ...devices['Desktop Chrome'] },

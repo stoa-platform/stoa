@@ -166,7 +166,7 @@ pub async fn request_identity(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<(Claims, String), AuthError> {
-    validate_identity(state, headers, None).await
+    validate_identity(state, headers, None, false).await
 }
 
 /// Streamable HTTP and SSE retain the actual request target, including OriginalUri.
@@ -177,13 +177,46 @@ pub(crate) async fn request_mcp_http_identity(
     if !parts.headers.contains_key(AUTHORIZATION) {
         return request_mcp_identity(state, &parts.headers).await;
     }
-    validate_identity(state, &parts.headers, Some(parts)).await
+    validate_identity(state, &parts.headers, Some(parts), false).await
+}
+
+/// Keep the original strict refusal for every failure of the second decode.
+/// Even platform admins need a tenant for an MCP tool call.
+pub(super) async fn challenge_claims(
+    state: &AppState,
+    validator: &JwtValidator,
+    token: &str,
+) -> Result<Claims, JwtError> {
+    let audience = state.config.mcp_audience.as_deref().unwrap_or_default();
+    let claims = validator
+        .validate_for_challenge(token, audience)
+        .await
+        .map_err(|_| JwtError::MalformedAcr)?;
+    if claims.sub.trim().is_empty()
+        || claims.tenant_id().is_none()
+        || check_federation_claims(state, &claims).is_err()
+    {
+        return Err(JwtError::MalformedAcr);
+    }
+    Ok(claims)
+}
+
+pub(crate) async fn request_tool_call_identity(
+    state: &AppState,
+    headers: &HeaderMap,
+    parts: Option<&axum::http::request::Parts>,
+) -> Result<(Claims, String), AuthError> {
+    if !headers.contains_key(AUTHORIZATION) {
+        return request_mcp_identity(state, headers).await;
+    }
+    validate_identity(state, headers, parts, true).await
 }
 
 async fn validate_identity(
     state: &AppState,
     headers: &HeaderMap,
     parts: Option<&axum::http::request::Parts>,
+    single_tool_call: bool,
 ) -> Result<(Claims, String), AuthError> {
     let Some(validator) = state.jwt_validator.as_ref() else {
         return Err(AuthError::unauthorized("JWT validation unavailable"));
@@ -199,13 +232,14 @@ async fn validate_identity(
             "DPoP unsupported on this transport",
         ));
     }
-    let claims = validator
-        .validate_mcp(
-            extracted.token,
-            state.config.mcp_audience.as_deref().unwrap_or_default(),
-        )
-        .await
-        .map_err(token_error)?;
+    let audience = state.config.mcp_audience.as_deref().unwrap_or_default();
+    let claims = match validator.validate_mcp(extracted.token, audience).await {
+        Err(JwtError::MalformedAcr) if single_tool_call => {
+            challenge_claims(state, validator, extracted.token).await
+        }
+        result => result,
+    }
+    .map_err(token_error)?;
     if claims.sub.trim().is_empty() {
         return Err(AuthError::unauthorized("A subject claim is required"));
     }

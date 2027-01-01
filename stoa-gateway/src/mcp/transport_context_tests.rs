@@ -1205,7 +1205,7 @@ async fn dynamic_tool_credential_follows_the_tenant_of_the_token() {
 #[tokio::test]
 async fn websocket_validates_token_at_upgrade() {
     use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Error};
-    let fixture = Fixture::new(|_| {}).await;
+    let fixture = Fixture::new(|c| c.ws_proxy_enabled = true).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let state = fixture.state.clone();
@@ -1224,13 +1224,14 @@ async fn websocket_validates_token_at_upgrade() {
     let tokens = [
         "not-a-jwt".into(),
         String::from_utf8(bad_signature).unwrap(),
+        fixture.token(json!({"acr":2})),
         fixture.token(json!({"exp": chrono::Utc::now().timestamp() - 120})),
         fixture.token(json!({"aud": "another-resource"})),
         fixture.token(json!({"aud": null})),
     ];
     for token in tokens {
-        for browser in [false, true] {
-            let mut request = format!("ws://{address}/mcp/ws")
+        for (path, browser) in [("/mcp/ws", false), ("/mcp/ws", true), ("/ws/probe", false)] {
+            let mut request = format!("ws://{address}{path}")
                 .into_client_request()
                 .unwrap();
             if browser {
@@ -1245,7 +1246,15 @@ async fn websocket_validates_token_at_upgrade() {
             }
             match tokio_tungstenite::connect_async(request).await {
                 Err(Error::Http(response)) => {
-                    assert_eq!(response.status(), StatusCode::UNAUTHORIZED)
+                    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+                    assert_eq!(
+                        response.headers()["www-authenticate"],
+                        r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#
+                    );
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(response.body().as_ref().unwrap()).unwrap(),
+                        json!({"error":"unauthorized","message":"Invalid token"})
+                    );
                 }
                 _ => panic!("invalid JWT must be rejected before WebSocket upgrade"),
             }
@@ -5440,6 +5449,8 @@ mod human_approval {
         }
     }
 
+    mod numeric_acr;
+
     async fn protected(approval: bool, posts: u64) -> Fixture {
         let step_up = json!({"required_acr":"2", "max_auth_age_secs":300});
         bound(approval, posts, step_up).await
@@ -5451,8 +5462,13 @@ mod human_approval {
         let registry = f.state.tool_registry.clone();
         registry.unregister("echo_tool");
         let mut spec = crate::uac::UacContractSpec::new("probe", "tenant-a");
+        let verb = if protection["side_effects"] == "read" {
+            "GET"
+        } else {
+            "POST"
+        };
         let mut endpoint = json!({
-            "path":"/probe", "methods":["POST"], "backend_url":format!("{}/probe", f.server.uri()),
+            "path":"/probe", "methods":[verb], "backend_url":format!("{}/probe", f.server.uri()),
             "llm":{"summary":"Probe", "intent":"Test assurance", "tool_name":"echo_tool",
                 "side_effects":"write", "safe_for_agents":false, "examples":[{"input":{}}],
                 "requires_human_approval":approval}
@@ -5464,7 +5480,7 @@ mod human_approval {
         spec.endpoints
             .push(serde_json::from_value(endpoint).unwrap());
         McpBinder::new(registry).bind(&spec).await.unwrap();
-        let route = Mock::given(method("POST")).and(path("/probe"));
+        let route = Mock::given(method(verb)).and(path("/probe"));
         let route = route.respond_with(ResponseTemplate::new(200));
         route.expect(posts).mount(&f.server).await;
         f
@@ -5746,6 +5762,15 @@ mod human_approval {
             let uri = params["_meta"]["stoa/responseUri"].as_str().unwrap();
             let other = f.token(json!({"sub":"another-user"}));
             let other_client = f.token(json!({"azp":"another-client"}));
+            let malformed = f.token(json!({"acr":2}));
+            let denied = post(session, &malformed, uri, &reply).await.unwrap();
+            assert_eq!(denied.status(), 401);
+            assert_eq!(denied.headers()["www-authenticate"], numeric_acr::INVALID);
+            let bytes = to_bytes(denied.into_body(), 4096).await.unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&bytes).unwrap(),
+                json!({"error":"unauthorized","message":"Invalid token"})
+            );
             for (id, bearer, expected) in [
                 (session, &other, 403),
                 (session, &other_client, 403),

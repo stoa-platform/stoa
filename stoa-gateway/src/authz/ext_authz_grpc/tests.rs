@@ -159,6 +159,7 @@ async fn trust_and_tenant_failures_are_closed() {
         ("aud", json!("wrong"), 401),
         ("iss", json!("https://wrong.invalid"), 401),
         ("exp", json!(0), 401),
+        ("acr", json!(2), 401),
         ("scope", json!("stoa:invoke"), 403),
         ("tenant_id", Value::Null, 403),
         ("tenant_id", json!("other"), 403),

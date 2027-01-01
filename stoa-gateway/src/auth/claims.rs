@@ -66,6 +66,23 @@ where
 // JWT Claims
 // =============================================================================
 
+/// A malformed level can only be used to deny a single tool call.
+#[derive(Clone, Debug, Serialize)]
+#[serde(untagged)]
+pub enum Acr {
+    Level(String),
+    #[serde(skip_serializing)]
+    Malformed,
+}
+
+impl<'de> Deserialize<'de> for Acr {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)
+            .map(Self::Level)
+            .map_err(|_| serde::de::Error::custom("invalid_acr_claim"))
+    }
+}
+
 /// Standard JWT claims from Keycloak.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
@@ -87,7 +104,7 @@ pub struct Claims {
 
     /// Issuer-assigned authentication assurance (validated by admin gates).
     #[serde(default)]
-    pub acr: Option<String>,
+    pub acr: Option<Acr>,
     #[serde(default, deserialize_with = "deserialize_auth_time")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auth_time: Option<i64>,

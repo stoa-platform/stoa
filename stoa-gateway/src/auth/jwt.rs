@@ -13,7 +13,7 @@ use std::sync::Arc;
 use thiserror::Error;
 use tracing::{debug, warn};
 
-use super::claims::Claims;
+use super::claims::{Acr, Claims};
 use super::oidc::{OidcError, OidcProvider};
 
 // =============================================================================
@@ -22,6 +22,9 @@ use super::oidc::{OidcError, OidcProvider};
 
 #[derive(Debug, Error)]
 pub enum JwtError {
+    #[error("Invalid authentication context")]
+    MalformedAcr,
+
     #[error("tenant_required")]
     TenantRequired,
 
@@ -104,6 +107,22 @@ impl Default for JwtValidatorConfig {
     }
 }
 
+/// Used only after strict decoding rejected the ACR. Ignore its value, never its presence.
+#[derive(serde::Deserialize)]
+struct ChallengeClaims {
+    #[serde(rename = "acr")]
+    _acr: serde::de::IgnoredAny,
+    #[serde(flatten)]
+    claims: Claims,
+}
+
+impl From<ChallengeClaims> for Claims {
+    fn from(mut token: ChallengeClaims) -> Self {
+        token.claims.acr = Some(Acr::Malformed);
+        token.claims
+    }
+}
+
 /// JWT Validator using OIDC provider for key fetching.
 pub struct JwtValidator {
     pub(crate) sender: super::sender_constraint::SenderVerifier,
@@ -132,7 +151,7 @@ impl JwtValidator {
 
     /// Validate a JWT token using the configured policy.
     pub async fn validate(&self, token: &str) -> Result<Claims, JwtError> {
-        self.validate_inner(token, None).await
+        self.validate_inner::<Claims>(token, None).await
     }
 
     /// Validate a token for MCP entrypoints: signature, issuer, lifetime and
@@ -147,19 +166,29 @@ impl JwtValidator {
         token: &str,
         audience: &str,
     ) -> Result<Claims, JwtError> {
-        if audience.trim().is_empty() {
-            return Err(JwtError::MissingClaim(
-                "configured resource audience".into(),
-            ));
-        }
-        self.validate_inner(token, Some(audience)).await
+        self.validate_inner::<Claims>(token, Some(audience)).await
     }
 
-    async fn validate_inner(
+    /// Revalidate every other claim. The result always forces a denial.
+    pub(super) async fn validate_for_challenge(
+        &self,
+        token: &str,
+        audience: &str,
+    ) -> Result<Claims, JwtError> {
+        self.validate_inner::<ChallengeClaims>(token, Some(audience))
+            .await
+    }
+
+    async fn validate_inner<T: serde::de::DeserializeOwned + Into<Claims>>(
         &self,
         token: &str,
         mcp_audience: Option<&str>,
     ) -> Result<Claims, JwtError> {
+        if mcp_audience.is_some_and(|audience| audience.trim().is_empty()) {
+            return Err(JwtError::MissingClaim(
+                "configured resource audience".into(),
+            ));
+        }
         // Decode header to get kid
         let header = decode_header(token)
             .map_err(|e| JwtError::DecodeError(format!("Invalid token header: {}", e)))?;
@@ -201,7 +230,12 @@ impl JwtValidator {
 
         // Decode and validate
         let token_data =
-            decode::<Claims>(token, &decoding_key, &validation).map_err(|e| match e.kind() {
+            decode::<T>(token, &decoding_key, &validation).map_err(|e| match e.kind() {
+                jsonwebtoken::errors::ErrorKind::Json(error)
+                    if error.to_string().starts_with("invalid_acr_claim") =>
+                {
+                    JwtError::MalformedAcr
+                }
                 jsonwebtoken::errors::ErrorKind::ExpiredSignature => JwtError::Expired,
                 jsonwebtoken::errors::ErrorKind::InvalidIssuer => JwtError::InvalidIssuer {
                     expected: self.oidc_provider.issuer_url().to_string(),
@@ -225,7 +259,7 @@ impl JwtValidator {
                 _ => JwtError::DecodeError(e.to_string()),
             })?;
 
-        let mut claims = token_data.claims;
+        let mut claims = token_data.claims.into();
         claims.validate_tenant(self.config.allow_legacy_tenant_claim)?;
 
         // Check required scopes
@@ -572,6 +606,32 @@ pub(crate) mod tests {
         assert!(matches!(error, JwtError::InvalidIssuer { .. }));
     }
     include!("mcp_test_fixture.rs");
+
+    #[tokio::test]
+    async fn regression_strict_acr_matrix() {
+        use serde_json::json;
+        let issuer = "https://issuer.example";
+        let jwt = cached_validator(issuer).await;
+        let aud = "control-plane-api";
+        for value in [json!({}), json!({"acr":null}), json!({"acr":"2"})] {
+            let token = mcp_test_mint_preserving_nulls(issuer, value.clone());
+            let claims = jwt.validate_mcp(&token, aud).await.unwrap();
+            assert_eq!(serde_json::to_value(claims).unwrap()["acr"], value["acr"]);
+        }
+        for acr in [json!(2), json!(2.0), json!(true), json!({}), json!([])] {
+            let token = mcp_test_mint_preserving_nulls(issuer, json!({"acr":acr}));
+            for result in [
+                jwt.validate(&token).await,
+                jwt.validate_mcp(&token, aud).await,
+                jwt.validate_with_audience(&token, aud).await,
+            ] {
+                assert!(matches!(result, Err(JwtError::MalformedAcr)));
+            }
+            let claims = jwt.validate_for_challenge(&token, aud).await.unwrap();
+            assert!(matches!(claims.acr, Some(Acr::Malformed)));
+            assert!(serde_json::to_value(claims).is_err());
+        }
+    }
     pub(crate) fn mint_tenant_payload(issuer: &str, extra: serde_json::Value) -> String {
         let now = chrono::Utc::now().timestamp();
         let mut payload = serde_json::json!({"sub":"user", "iss":issuer, "aud":"stoa-caller", "iat":now, "exp":now+300,

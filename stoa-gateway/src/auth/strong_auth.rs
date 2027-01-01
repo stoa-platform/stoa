@@ -1,6 +1,6 @@
 //! Administrative assurance, evaluated only after JWT verification.
 
-use crate::auth::claims::Claims;
+use crate::auth::claims::{Acr, Claims};
 use crate::config::{Config, Environment};
 use crate::state::AppState;
 use crate::uac::Action;
@@ -43,9 +43,14 @@ pub fn validate_privileged_claims(config: &Config, claims: &Claims) -> Result<()
     {
         return Err("Administrative access requires cpi-admin, stoa:admin and an explicit tenant");
     }
+    let acr = match &claims.acr {
+        Some(Acr::Malformed) => return Err("Invalid token"),
+        Some(Acr::Level(level)) => Some(level.as_str()),
+        None => None,
+    };
     if enabled(config)
         && !has_strong_auth(
-            claims.acr.as_deref(),
+            acr,
             claims.amr.as_deref(),
             &config.admin_required_acr,
             &config.admin_accepted_amr,

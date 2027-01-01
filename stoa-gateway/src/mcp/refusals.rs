@@ -72,10 +72,14 @@ pub(super) fn rpc_tool_call(body: &Value) -> Option<ToolsCallRequest> {
 async fn rest_tool_call(path: &str, body: Body) -> Option<ToolsCallRequest> {
     let read = tokio::time::timeout(Duration::from_secs(1), to_bytes(body, 64 * 1024));
     let body = read.await.ok()?.ok()?;
+    parse_rest_call(path, &body)
+}
+
+pub(crate) fn parse_rest_call(path: &str, body: &[u8]) -> Option<ToolsCallRequest> {
     if path == "/mcp/tools/call" {
-        return serde_json::from_slice(&body).ok();
+        return serde_json::from_slice(body).ok();
     }
-    match serde_json::from_slice(&body).ok()? {
+    match serde_json::from_slice(body).ok()? {
         InvokeMessage::Call(call) => Some(ToolsCallRequest {
             name: call.tool,
             arguments: call.arguments,

@@ -395,6 +395,20 @@ mod tests {
     #[tokio::test]
     async fn regression_soap_requires_verified_identity_and_matching_route_tenant() {
         let fixture = Fixture::new().await;
+        let token = fixture.token(json!({"acr":2}));
+        let response = fixture.post("tenant-a", Some(&token), &[]).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.headers()["www-authenticate"],
+            r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&bytes).unwrap(),
+            json!({"error":"unauthorized","message":"Invalid token"})
+        );
         let cases =
             [
                 (None, "tenant-a", StatusCode::UNAUTHORIZED),

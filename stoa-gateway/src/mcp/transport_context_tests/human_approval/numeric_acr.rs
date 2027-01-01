@@ -4,8 +4,19 @@ use crate::auth::jwt::tests::mcp_test_mint_preserving_nulls;
 const REST: &str = "/mcp/tools/call";
 const INVOKE: &str = "/mcp/v1/tools/invoke";
 const METADATA: &str = r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#;
-pub(super) const INVALID: &str =
-    r#"Bearer error="invalid_token", resource_metadata="/.well-known/oauth-protected-resource""#;
+
+/// Challenge leaving the router: an MCP path points to its own document, any other to the root.
+fn metadata(uri: &str) -> String {
+    let path = uri.split('?').next().unwrap();
+    let path = if path.starts_with("/mcp") { path } else { "" };
+    format!(
+        r#"Bearer resource_metadata="http://localhost:8080/.well-known/oauth-protected-resource{path}""#
+    )
+}
+
+pub(super) fn invalid_token(uri: &str) -> String {
+    metadata(uri).replacen("Bearer ", r#"Bearer error="invalid_token", "#, 1)
+}
 
 fn fresh(acr: Value) -> Value {
     json!({"acr":acr,"auth_time":chrono::Utc::now().timestamp()})
@@ -63,7 +74,7 @@ async fn strict_refusal(
     assert_eq!(h["content-type"], "application/json");
     assert!(!h.contains_key("mcp-session-id"));
     if rpc {
-        assert_eq!(h["www-authenticate"], METADATA);
+        assert_eq!(h["www-authenticate"], metadata(uri));
         assert_eq!(
             b,
             json!({"jsonrpc":"2.0","id":body["id"],"error":{"code":-32001,"message":"Invalid token"}})
@@ -72,9 +83,9 @@ async fn strict_refusal(
         assert_eq!(
             h["www-authenticate"],
             if uri.starts_with("/mcp/sse") {
-                METADATA
+                metadata(uri)
             } else {
-                INVALID
+                invalid_token(uri)
             }
         );
         assert_eq!(b, json!({"error":"unauthorized","message":rest_message}));
@@ -452,7 +463,11 @@ async fn regression_numeric_acr_sender_constraints() {
             assert_eq!(status, 401);
             assert_eq!(
                 h["www-authenticate"],
-                if uri == "/mcp" { METADATA } else { INVALID }
+                if uri == "/mcp" {
+                    metadata(uri)
+                } else {
+                    invalid_token(uri)
+                }
             );
         }
         for (value, challenge) in [
@@ -473,9 +488,9 @@ async fn regression_numeric_acr_sender_constraints() {
             if challenge {
                 assert_eq!(h["www-authenticate"], FULL, "{uri} {b}");
             } else if uri == "/mcp" {
-                assert_eq!(h["www-authenticate"], METADATA);
+                assert_eq!(h["www-authenticate"], metadata(uri));
             } else {
-                assert_eq!(h["www-authenticate"], INVALID);
+                assert_eq!(h["www-authenticate"], invalid_token(uri));
                 assert_eq!(b, json!({"error":"unauthorized","message":"Invalid token"}));
             }
         }
@@ -830,7 +845,11 @@ async fn regression_numeric_acr_mtls() {
             } else {
                 assert_eq!(
                     h["www-authenticate"],
-                    if uri == "/mcp" { METADATA } else { INVALID }
+                    if uri == "/mcp" {
+                        metadata(uri)
+                    } else {
+                        invalid_token(uri)
+                    }
                 );
             }
         }

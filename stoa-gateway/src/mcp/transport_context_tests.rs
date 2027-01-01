@@ -1249,7 +1249,7 @@ async fn websocket_validates_token_at_upgrade() {
                     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
                     assert_eq!(
                         response.headers()["www-authenticate"],
-                        r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#
+                        r#"Bearer resource_metadata="http://localhost:8080/.well-known/oauth-protected-resource""#
                     );
                     assert_eq!(
                         serde_json::from_slice::<Value>(response.body().as_ref().unwrap()).unwrap(),
@@ -5767,7 +5767,10 @@ mod human_approval {
             let malformed = f.token(json!({"acr":2}));
             let denied = post(session, &malformed, uri, &reply).await.unwrap();
             assert_eq!(denied.status(), 401);
-            assert_eq!(denied.headers()["www-authenticate"], numeric_acr::INVALID);
+            assert_eq!(
+                denied.headers()["www-authenticate"],
+                numeric_acr::invalid_token(uri)
+            );
             let bytes = to_bytes(denied.into_body(), 4096).await.unwrap();
             assert_eq!(
                 serde_json::from_slice::<Value>(&bytes).unwrap(),

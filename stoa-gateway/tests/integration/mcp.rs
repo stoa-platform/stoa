@@ -8,6 +8,8 @@ use std::{collections::HashMap, sync::Arc};
 use stoa_gateway::config::Config;
 use stoa_gateway::mcp::tools::dynamic_tool::DynamicTool;
 use stoa_gateway::mcp::tools::ToolSchema;
+use stoa_gateway::oauth::discovery::MCP_RESOURCE_PATHS;
+use tower::ServiceExt;
 
 use crate::common::TestApp;
 
@@ -179,6 +181,111 @@ async fn test_oauth_protected_resource_metadata() {
     let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
     // RFC 9728: must have resource field
     assert!(json.get("resource").is_some());
+}
+
+const PRM: &str = "/.well-known/oauth-protected-resource";
+
+fn public_url(url: Option<&str>) -> Config {
+    Config {
+        gateway_external_url: url.map(str::to_owned),
+        ..Config::default()
+    }
+}
+
+/// Send a request under a hostile `Host` and return the `resource_metadata` URL.
+async fn challenge_url(app: &TestApp, method: &str, uri: &str, bearer: Option<&str>) -> String {
+    let mut request = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("Host", "evil.example")
+        .header("X-Forwarded-Host", "evil.example")
+        .header("X-Forwarded-Proto", "http")
+        .header("Accept", "text/event-stream")
+        .header("Content-Type", "application/json");
+    if let Some(token) = bearer {
+        request = request.header("Authorization", format!("Bearer {token}"));
+    }
+    let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+    let response = stoa_gateway::build_router(app.state.clone())
+        .oneshot(request.body(axum::body::Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::UNAUTHORIZED,
+        "{method} {uri}"
+    );
+    let challenge = response.headers()["www-authenticate"].to_str().unwrap();
+    let (_, url) = challenge.split_once("resource_metadata=\"").unwrap();
+    url.split_once('"').unwrap().0.to_owned()
+}
+
+#[tokio::test]
+async fn regression_mcp_resource_metadata_exact_match() {
+    const BASE: &str = "https://gw.example";
+    // A trailing slash on the setting must not leak into the resource identifiers.
+    let config = public_url(Some("https://gw.example/"));
+    let app = TestApp::with_mcp_auth_config(config).await;
+    let mut calls = vec![("GET", "/mcp/sse")];
+    calls.extend(MCP_RESOURCE_PATHS.map(|path| match path {
+        "/mcp/v1/tools" | "/mcp/events" => ("GET", path),
+        _ => ("POST", path),
+    }));
+    assert_eq!(calls.len(), 14);
+    for (method, path) in calls {
+        for bearer in [None, Some("not-a-jwt")] {
+            for query in ["", "?cursor=secret"] {
+                let uri = format!("{path}{query}");
+                let url = challenge_url(&app, method, &uri, bearer).await;
+                assert_eq!(url, format!("{BASE}{PRM}{path}"));
+                let (status, body) = app.get(url.strip_prefix(BASE).unwrap()).await;
+                assert_eq!(status, StatusCode::OK, "{url}");
+                let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(document["resource"], format!("{BASE}{path}"));
+                assert_eq!(document["authorization_servers"][0], BASE);
+            }
+        }
+    }
+    for path in ["/a2a", "/proxy/backend/mcp"] {
+        let url = challenge_url(&app, "POST", path, None).await;
+        assert_eq!(url, format!("{BASE}{PRM}"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn regression_unknown_protected_resources_are_not_found() {
+    let app = TestApp::new();
+    for path in [
+        "/",
+        "/a2a",
+        "/mcp/",
+        "/mcp/ws",
+        "/mcp/health",
+        "/mcp%2Fsse",
+        "//mcp",
+        "/mcp/tools",
+        "/proxy/backend",
+    ] {
+        let (status, _) = app.get(&format!("{PRM}{path}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn regression_discovery_requires_a_valid_public_url() {
+    for url in [None, Some(""), Some("gw.example"), Some("ftp://gw.example")] {
+        let app = TestApp::with_config(public_url(url));
+        for path in [
+            PRM,
+            "/.well-known/oauth-protected-resource/mcp",
+            "/.well-known/oauth-authorization-server",
+            "/.well-known/openid-configuration",
+        ] {
+            let (status, body) = app.get(path).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{url:?} {path}");
+            assert!(!body.contains("localhost"));
+        }
+    }
 }
 
 #[tokio::test]

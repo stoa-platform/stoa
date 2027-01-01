@@ -15,6 +15,19 @@ async fn test_oauth_protected_resource_shape() {
     assert_json_snapshot!("oauth-protected-resource", json);
 }
 
+/// The per-resource document has the root shape and differs only by `resource`.
+#[tokio::test]
+async fn test_oauth_mcp_resource_shape() {
+    let app = TestApp::new();
+    let (_, root) = app.get("/.well-known/oauth-protected-resource").await;
+    let mut expected: serde_json::Value = serde_json::from_str(&root).expect("valid JSON");
+    expected["resource"] = "http://localhost:8080/mcp".into();
+    let (status, body) = app.get("/.well-known/oauth-protected-resource/mcp").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
+    assert_eq!(json, expected);
+}
+
 #[tokio::test]
 async fn test_oauth_authorization_server_shape() {
     let app = TestApp::new();

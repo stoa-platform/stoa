@@ -1,0 +1,43 @@
+# Isolated demo audit only. No published collector ports.
+services:
+  # Use the checked-out Console and API, not the older application code
+  # shipped with the pinned demo runtime images. Keep the nginx entrypoint.
+  control-plane-ui:
+    volumes:
+      - ../../control-plane-ui/dist:/audit-ui:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        test -s /audit-ui/index.html
+        cp -R /audit-ui/. /usr/share/nginx/html/
+        exec /docker-entrypoint.sh nginx -g 'daemon off;'
+  # Initialize only the disposable database with the matching ORM schema.
+  db-migrate:
+    volumes:
+      - ../../control-plane-api/src:/app/src:ro
+      - ../../control-plane-api/alembic:/app/alembic:ro
+  control-plane-api:
+    volumes:
+      - ../../control-plane-api/src:/app/src:ro
+    depends_on:
+      opensearch-init:
+        condition: service_completed_successfully
+  stoa-gateway:
+    environment:
+      STOA_OTEL_ENDPOINT: http://audit-otel:4317
+      STOA_OTEL_ENABLED: "true"
+      STOA_OTEL_SAMPLE_RATE: "1.0"
+    depends_on:
+      audit-otel:
+        condition: service_started
+  audit-otel:
+    image: otel/opentelemetry-collector-contrib:0.131.0@sha256:13b685dc9f68fbbb0fce06d3be84e9d70ba5b90085d79dcbd4c4c0d909ee2d6e
+    networks: [stoa-network]
+    volumes:
+      - ./config/audit-otel.yaml:/etc/otelcol-contrib/config.yaml:ro
+    depends_on:
+      data-prepper:
+        condition: service_healthy
+      tempo:
+        condition: service_healthy

@@ -10,6 +10,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      audit_recipient:
+        description: Optional age public recipient to run the isolated Console audit
+        required: false
+        type: string
+        default: ''
   workflow_call:
     inputs:
       revision:
@@ -144,6 +150,29 @@ jobs:
           if rendered != candidates:
               raise SystemExit("Rendered demo images do not match the candidate manifest")
 
+      - name: Prepare isolated Console audit
+        if: github.event_name == 'workflow_dispatch' && inputs.audit_recipient != ''
+        working-directory: e2e
+        env:
+          AUDIT_RECIPIENT: ${{ inputs.audit_recipient }}
+        run: |
+          set -euo pipefail
+          [[ $AUDIT_RECIPIENT =~ ^age1[a-z0-9]{58}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/playwright install chromium --only-shell
+          (cd ../shared && npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund)
+          (
+            cd ../control-plane-ui
+            npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
+            VITE_BASE_DOMAIN=localhost VITE_ENVIRONMENT=development \
+              VITE_API_URL=http://localhost:8000 VITE_KEYCLOAK_URL=http://localhost:8080 \
+              VITE_GATEWAY_URL=http://localhost:8081 VITE_PORTAL_URL=http://localhost:3002 \
+              VITE_APP_VERSION="$GITHUB_SHA" node_modules/.bin/vite build
+          )
+          echo "STOA_CONSOLE_AUDIT=1" >> "$GITHUB_ENV"
+
       - name: Start published demo images
         shell: bash
         run: |
@@ -266,6 +295,9 @@ jobs:
           demo_password=$(awk -F '\t' '$1=="demo-admin"{print $2; exit}' demo-users.txt)
           [[ -n $demo_password ]]
           mask "$demo_password"
+          if [[ ${STOA_CONSOLE_AUDIT:-0} == 1 ]]; then
+            mv demo-users.txt "$RUNNER_TEMP/console-users"
+          fi
           ok=0
           for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
             code=$(curl -sS -o /tmp/kc-admin.json -w '%{http_code}' -X POST \
@@ -498,8 +530,67 @@ jobs:
           }
           run_smoke "${AT%,MCP}" UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-4b AT-5 AT-LLM
           run_smoke MCP AT-MCP
+          if [[ ${STOA_CONSOLE_AUDIT:-0} == 1 ]]; then
+            # A counter's first sample is the baseline, not an increase.
+            # Exercise the same authenticated tool on both sides of a scrape.
+            wait_for_calls() {
+              for _ in {1..15}; do
+                if curl -fsS --max-time 3 -G --data-urlencode "query=$1" http://localhost:9090/api/v1/query |
+                    jq -e '(.data.result[0].value[1] // "0" | tonumber) > 0' >/dev/null; then
+                  return 0
+                fi
+                sleep 2
+              done
+              fail "Prometheus did not observe the tenant tool counter"
+            }
+            metric='stoa_mcp_tools_calls_total{tenant_id="demo-tenant",tool="demo_httpbin_get"}'
+            # A cache hit is a separate series from the initial success.
+            # Establish both before measuring the next call.
+            run_smoke MCP AT-MCP
+            wait_for_calls "sum($metric) >= 2"
+            run_smoke MCP AT-MCP
+            wait_for_calls "sum(increase(${metric}[1h]))"
+          fi
           unset mcp_token
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify live Console traces and empty route in Chromium
+        if: env.STOA_CONSOLE_AUDIT == '1'
+        timeout-minutes: 5
+        run: bash e2e/scripts/console-live-audit.sh
+
+      - name: Summarize audit backend failures
+        if: failure() && env.STOA_CONSOLE_AUDIT == '1'
+        working-directory: deploy/docker-compose
+        run: |
+          set -euo pipefail
+          for svc in data-prepper audit-otel control-plane-api; do
+            echo "$svc"
+            docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.console-audit.yml --profile demo logs --no-color "$svc" 2>&1 |
+              grep -Eio 'connection refused|connection error|connected to opensearch|opensearch connection failed|authenticationexception|authorizationexception|index_not_found_exception|resource_already_exists_exception|mapper_parsing_exception|search_phase_execution_exception|illegal_argument_exception|failed to list transactions|strict_dynamic_mapping_exception|no mapping found|timeout|SSLerror|NotFoundError|ConnectionError|RequestError|TransportError|TypeError|ValueError|ValidationError|failed to export|failed to send|unavailable|unauthorized|forbidden|HTTP/[0-9.]+ [45][0-9]{2}' |
+              sort | uniq -c || true
+          done
+
+      - name: Encrypt private Console evidence
+        if: always() && env.STOA_CONSOLE_AUDIT == '1'
+        env:
+          AUDIT_RECIPIENT: ${{ inputs.audit_recipient }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/console-audit" "$HOME/audit"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/console-audit/revision"
+          tar czf - -C "$RUNNER_TEMP" console-audit -C "$HOME" audit |
+            age -r "$AUDIT_RECIPIENT" -o "$RUNNER_TEMP/console-audit.age"
+
+      - name: Save encrypted Console evidence
+        if: always() && env.STOA_CONSOLE_AUDIT == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: console-audit-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/console-audit.age
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Dump demo stack logs
         if: failure()

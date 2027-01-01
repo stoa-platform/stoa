@@ -57,3 +57,16 @@ async def test_regression_cab_2899_timeout_matches_only_gateway_timeout() -> Non
     filters = await _status_filters(status="timeout")
 
     assert filters == [{"term": {HTTP_STATUS_FIELD: 504}}]
+
+
+async def test_empty_route_result_keeps_opensearch_as_the_source() -> None:
+    service = MonitoringService(Mock(search=AsyncMock(return_value={"hits": {"hits": []}})))
+
+    assert await service.list_transactions_from_spans(route="/absent", tenant_id="demo") == []
+    assert await service.list_transactions_from_spans(tenant_id="demo") is None
+
+
+async def test_failed_route_search_does_not_claim_an_empty_result() -> None:
+    service = MonitoringService(Mock(search=AsyncMock(side_effect=TimeoutError)))
+
+    assert await service.list_transactions_from_spans(route="/absent", tenant_id="demo") is None

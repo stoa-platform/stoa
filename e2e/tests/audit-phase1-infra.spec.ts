@@ -37,7 +37,7 @@ test.describe('Audit Phase 1 — Infrastructure', () => {
 
   test('1.3 — Console login as parzival succeeds', async ({ page }) => {
     authToken = await loginAndGetToken(page);
-    expect(authToken, 'Failed to extract access token from localStorage').toBeTruthy();
+    expect(authToken, 'Missing Console access token').toBeTruthy();
     await expect(page.locator('text=Hello,')).toBeVisible({ timeout: 15_000 });
     await page.screenshot({ path: 'test-results/audit/1.3-console-login.png' });
   });

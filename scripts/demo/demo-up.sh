@@ -278,6 +278,9 @@ prepare_contract_snapshot() (
 prepare_contract_snapshot
 
 compose=(docker compose -f docker-compose.yml -f docker-compose.demo.yml --profile demo)
+if [[ ${STOA_CONSOLE_AUDIT:-0} == 1 ]]; then
+    compose+=(-f docker-compose.console-audit.yml)
+fi
 printf 'Downloading missing demo images (up to 8 in parallel).\n'
 pull_started=$SECONDS
 if ! "${compose[@]}" --parallel 8 pull --policy missing; then

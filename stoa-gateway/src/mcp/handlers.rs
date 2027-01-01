@@ -288,6 +288,15 @@ pub(crate) async fn request_tool_context(
     if auth.step_up_challenge(tool.as_ref()).is_some() {
         return Err((StatusCode::UNAUTHORIZED, "insufficient_user_authentication"));
     }
+    if arguments.type_mismatch(&tool.input_schema()) {
+        tool.check_caller(&ctx)
+            .map_err(|_| (StatusCode::FORBIDDEN, "Tool call rejected"))?;
+        refusals::mismatch(state, &auth, tool.name(), arguments).await;
+        return Err((
+            StatusCode::BAD_REQUEST,
+            refusals::InputRefusal::TypeMismatch.reason(),
+        ));
+    }
     if !auth.allows_tool_call(tool.as_ref(), arguments) {
         return Err((StatusCode::FORBIDDEN, "Tool call not authorized"));
     }
@@ -599,6 +608,7 @@ impl ToolCatalogAuthorization {
 
 /// Applies the primary call's per-tool checks to each fallback target.
 struct FallbackRequestAuthorizer<'a> {
+    mismatch: parking_lot::Mutex<Option<Response>>,
     state: &'a AppState,
     auth: &'a AuthContext,
 }
@@ -627,6 +637,13 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         check_tool_policy(self.state, tool, ctx)?;
         if self.auth.step_up_challenge(tool).is_some() {
             return Err("Step-up authentication required".into());
+        }
+        if arguments.type_mismatch(&tool.input_schema()) {
+            tool.check_caller(ctx)
+                .map_err(|_| "Tool call rejected".to_string())?;
+            let response = refusals::mismatch(self.state, self.auth, tool.name(), arguments).await;
+            *self.mismatch.lock() = Some(response);
+            return Err(refusals::InputRefusal::TypeMismatch.reason().into());
         }
         if !self.auth.allows_tool_call(tool, arguments) {
             return Err("Tool call not authorized".into());
@@ -1996,6 +2013,24 @@ async fn mcp_tools_call_inner(
         return Ok((marker, [("www-authenticate", challenge)], denied).into_response());
     }
 
+    if arguments.type_mismatch(&tool.input_schema()) {
+        if tool.check_caller(&ctx).is_err() {
+            return decision
+                .deny(
+                    "caller_forbidden",
+                    StatusCode::FORBIDDEN,
+                    "Tool call not authorized",
+                )
+                .await;
+        }
+        let refusal = refusals::InputRefusal::TypeMismatch;
+        let mut response = decision
+            .deny(refusal.reason(), StatusCode::BAD_REQUEST, refusal.reason())
+            .await?;
+        response.extensions_mut().insert(refusal);
+        return Ok(response);
+    }
+
     if !auth.allows_tool_call(tool.as_ref(), &arguments) {
         return decision
             .deny(
@@ -2218,7 +2253,12 @@ async fn mcp_tools_call_inner(
     let result = if reservation.is_some() {
         primary_result
     } else {
-        crate::resilience::execute_or_direct(
+        let authorizer = FallbackRequestAuthorizer {
+            state: &state,
+            auth: &auth,
+            mismatch: Default::default(),
+        };
+        let result = crate::resilience::execute_or_direct(
             &state.fallback_chain,
             &state.circuit_breakers,
             &state.tool_registry,
@@ -2226,14 +2266,17 @@ async fn mcp_tools_call_inner(
             &arguments,
             &FallbackCaller {
                 ctx: &ctx,
-                authorizer: &FallbackRequestAuthorizer {
-                    state: &state,
-                    auth: &auth,
-                },
+                authorizer: &authorizer,
             },
             primary_result,
         )
-        .await
+        .await;
+        if result.is_err() {
+            if let Some(response) = authorizer.mismatch.into_inner() {
+                return Ok(response);
+            }
+        }
+        result
     };
 
     match result {

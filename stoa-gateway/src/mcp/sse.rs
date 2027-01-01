@@ -1140,6 +1140,7 @@ fn input_error(id: Option<Value>, response: &Response) -> Option<JsonRpcResponse
     let refusal = *response.extensions().get::<refusals::InputRefusal>()?;
     let code = match refusal {
         refusals::InputRefusal::Duplicate => INVALID_REQUEST,
+        refusals::InputRefusal::TypeMismatch => INVALID_PARAMS,
     };
     let mut reply = JsonRpcResponse::error(id, code, "Tool call rejected");
     let mut data = json!({"httpStatus":400,"reason":refusal.reason()});

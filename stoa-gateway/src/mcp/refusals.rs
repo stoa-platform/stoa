@@ -48,12 +48,14 @@ pub(crate) fn auth_reason(message: &str) -> &'static str {
 #[derive(Clone, Copy)]
 pub(super) enum InputRefusal {
     Duplicate,
+    TypeMismatch,
 }
 
 impl InputRefusal {
     pub(super) fn reason(self) -> &'static str {
         match self {
             Self::Duplicate => "duplicate_json_key",
+            Self::TypeMismatch => "argument_type_mismatch",
         }
     }
     pub(super) fn response(self) -> Response {
@@ -65,6 +67,26 @@ impl InputRefusal {
             .into_response();
         response.extensions_mut().insert(self);
         response
+    }
+}
+
+/// A2A and fallback targets have their own admissions outside the main
+/// handler. Record the canonical target and the effective arguments.
+pub(super) async fn mismatch(
+    state: &AppState,
+    auth: &AuthContext,
+    tool: &str,
+    arguments: &super::strict::ToolArguments,
+) -> Response {
+    let refusal = InputRefusal::TypeMismatch;
+    let response = refusal.response();
+    let call = ToolsCallRequest {
+        name: tool.to_owned(),
+        arguments: arguments.clone(),
+    };
+    match budgeted_journal(state, Some(auth), true) {
+        Some(journal) => append(journal, refusal.reason(), Some(auth), Some(call), response).await,
+        None => response,
     }
 }
 

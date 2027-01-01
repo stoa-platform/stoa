@@ -202,6 +202,42 @@ impl ToolArguments {
         Ok(hex)
     }
 
+    /// Tool schemas have an object root. Each property retains its full
+    /// JSON declaration, including nested properties, unions and items.
+    pub(crate) fn type_mismatch(&self, schema: &super::tools::ToolSchema) -> bool {
+        fn mismatch(value: &Value, schema: &Value) -> bool {
+            match value {
+                Value::Number(_) => match schema.get("type") {
+                    Some(Value::String(t)) => t == "string",
+                    Some(Value::Array(types)) => {
+                        types.iter().any(|t| t == "string")
+                            && !types.iter().any(|t| t == "integer" || t == "number")
+                    }
+                    _ => false,
+                },
+                Value::Object(map) => schema
+                    .get("properties")
+                    .and_then(Value::as_object)
+                    .is_some_and(|properties| {
+                        map.iter()
+                            .any(|(key, v)| properties.get(key).is_some_and(|s| mismatch(v, s)))
+                    }),
+                Value::Array(values) => match schema.get("items") {
+                    Some(Value::Array(items)) => {
+                        values.iter().zip(items).any(|(v, s)| mismatch(v, s))
+                    }
+                    Some(items) => values.iter().any(|v| mismatch(v, items)),
+                    None => false,
+                },
+                _ => false,
+            }
+        }
+        self.value.as_object().is_some_and(|map| {
+            map.iter()
+                .any(|(key, v)| schema.properties.get(key).is_some_and(|s| mismatch(v, s)))
+        })
+    }
+
     pub(crate) fn rewritten(&self) -> bool {
         match (serde_json::to_vec(self), serde_json::to_vec(&self.value)) {
             (Ok(exact), Ok(normal)) => exact != normal,

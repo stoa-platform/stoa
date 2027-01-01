@@ -671,3 +671,184 @@ async fn regression_a2_value_only_refuses_before_reservation() {
     assert_eq!(s, 403);
     idle(&f);
 }
+
+const TYPE: &str = "argument_type_mismatch";
+
+fn declare(f: &Fixture, properties: Value, approval: bool) {
+    let schema = crate::mcp::tools::dynamic_tool::schema_from_value(
+        &json!({"type":"object","properties":properties}),
+    );
+    replace_tool(
+        f,
+        DynamicTool::new(
+            "echo_tool",
+            "quote",
+            format!("{}/probe", f.server.uri()),
+            "POST",
+            schema,
+            "tenant-a",
+        )
+        .with_human_approval(approval),
+    );
+}
+
+#[tokio::test]
+async fn regression_a2_string_schema_rejects_number() {
+    let f = rar(false, 0).await;
+    declare(
+        &f,
+        json!({
+            "amount":{"type":"string"},
+            "maybe":{"type":["string","null"]},
+            "nested":{"properties":{"amount":{"type":"string"}}},
+            "array":{"type":"array","items":{"type":"string"}},
+            "items":{"items":{"properties":{"value":{"type":"string"}}}}
+        }),
+        true,
+    );
+    let token = f.token(json!({}));
+    let mut seen = 0;
+    for args in [
+        r#"{"amount":1}"#,
+        r#"{"maybe":-0}"#,
+        r#"{"nested":{"amount":1e2}}"#,
+        r#"{"array":["ok",2]}"#,
+        r#"{"items":[{},{"value":100.00}]}"#,
+    ] {
+        let raw = format!(r#"{{"name":"legacy_echo","arguments":{args}}}"#);
+        for (uri, body) in [
+            (REST, raw.clone()),
+            (INVOKE, raw.replace("name", "tool")),
+            ("/mcp", rpc(&raw)),
+        ] {
+            let (s, h, b) = keyed(&f, uri, &token, &body, "no-reservation").await;
+            if uri == "/mcp" {
+                assert_eq!(s, 200);
+                rpc_error(&b, -32602, TYPE);
+                assert_eq!(b["id"], 7);
+            } else {
+                assert_eq!(s, 400, "{b}");
+                assert!(b.to_string().contains(TYPE));
+            }
+            let record = new_record(
+                f.state.config.decisions_dir.as_deref().unwrap(),
+                &mut seen,
+                &h,
+            );
+            assert_eq!(record["reason"], TYPE);
+            assert!(!b.to_string().contains("amount"));
+            idle(&f);
+        }
+    }
+    rpc_error(&ws(&f, &token, &rpc(&amount("1"))).await, -32602, TYPE);
+    let a2a = r#"{"jsonrpc":"2.0","id":7,"method":"tasks/send","params":{"id":"a","message":{"role":"user","parts":[{"type":"data","data":{"tool":"echo_tool","arguments":{"amount":1}}}]}}}"#;
+    let (_, b) = f.post_with_tenants("/a2a", Some(&token), a2a, &[]).await;
+    assert_eq!(b["error"]["code"], -32602);
+    assert_eq!(b["error"]["data"]["reason"], TYPE);
+    idle(&f);
+    f.server.verify().await;
+}
+
+#[tokio::test]
+async fn regression_a2_string_schema_unions_and_replay() {
+    let f = rar(false, 3).await;
+    declare(
+        &f,
+        json!({"amount":{"type":"string"},"total":{"type":["string","number"]},"n":{"type":["integer","string"]},"price":{"type":"number"}}),
+        false,
+    );
+    let token = f.token(json!({}));
+    for raw in [
+        r#"{"name":"echo_tool","arguments":{"amount":"100"}}"#,
+        r#"{"name":"echo_tool","arguments":{"total":1.0,"n":1.2,"price":0.1}}"#,
+    ] {
+        assert_eq!(
+            f.post_with_tenants(REST, Some(&token), raw, &[]).await.0,
+            200
+        );
+    }
+    let raw = amount("100.00");
+    declare(&f, json!({}), false);
+    assert_eq!(keyed(&f, REST, &token, &raw, "replay").await.0, 200);
+    declare(&f, json!({"amount":{"type":"string"}}), false);
+    assert_eq!(keyed(&f, REST, &token, &raw, "replay").await.0, 400);
+    assert_eq!(f.state.idempotency.1.load(Ordering::Relaxed), 1);
+    f.server.verify().await;
+}
+
+#[tokio::test]
+async fn regression_a2_string_schema_after_permissions_and_step_up() {
+    for step in [true, false] {
+        let f = Fixture::new(|_| {}).await;
+        Mock::given(method("POST"))
+            .and(path("/probe"))
+            .respond_with(ResponseTemplate::new(200))
+            .expect(0)
+            .mount(&f.server)
+            .await;
+        let schema = crate::mcp::tools::dynamic_tool::schema_from_value(
+            &json!({"properties":{"amount":{"type":"string"}}}),
+        );
+        replace_tool(
+            &f,
+            DynamicTool::new(
+                "echo_tool",
+                "probe",
+                format!("{}/probe", f.server.uri()),
+                "POST",
+                schema,
+                "tenant-a",
+            )
+            .with_step_up(Some("2".into()), None),
+        );
+        if !step {
+            override_permissions(&f, vec![permission("echo_tool", false)]).await;
+        }
+        let token = f.token(json!({}));
+        let (s, _, b) = keyed(
+            &f,
+            REST,
+            &token,
+            &amount("1").replace("legacy_echo", "echo_tool"),
+            "denied",
+        )
+        .await;
+        assert_eq!(s, if step { 401 } else { 403 }, "{b}");
+        assert!(!b.to_string().contains(TYPE));
+        idle(&f);
+        f.server.verify().await;
+    }
+}
+
+#[tokio::test]
+async fn regression_a2_fallback_schema_and_exact_authorization() {
+    for mode in ["wrong", "string", "exact"] {
+        let f = rar(true, u64::from(mode == "exact")).await;
+        if mode == "string" {
+            declare(&f, json!({"amount":{"type":"string"}}), false);
+        }
+        let hash = NUMBERS[4].1;
+        let other = if mode == "wrong" { NUMBERS[14].1 } else { hash };
+        let token = mint(
+            &f,
+            &format!(
+                r#""authorization_details":[{{"type":"mcp_tool_call","tool":"primary","args_sha256":"{hash}"}},{{"type":"mcp_tool_call","tool":"echo_tool","args_sha256":"{other}"}}]"#
+            ),
+        );
+        let body = amount("100.00").replace("legacy_echo", "primary");
+        let (s, b) = f.post_with_tenants(REST, Some(&token), body, &[]).await;
+        match mode {
+            "exact" => {
+                assert_eq!(s, 200, "{b}");
+                assert_eq!(upstream(&f).await[0].body, br#"{"amount":100.00}"#);
+            }
+            "string" => {
+                assert_eq!(s, 400, "{b}");
+                assert!(b.to_string().contains(TYPE));
+            }
+            _ => assert_eq!(s, 500, "{b}"),
+        }
+        idle(&f);
+        f.server.verify().await;
+    }
+}

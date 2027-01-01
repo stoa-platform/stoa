@@ -290,6 +290,14 @@ async fn handle_tool_bridge(
     let access = request_tool_context(state, headers, name, arguments).await;
     let (ctx, tool) = match access {
         Ok(authorized) => authorized,
+        Err((StatusCode::BAD_REQUEST, reason)) => {
+            let mut response =
+                JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, "Tool call rejected");
+            if let Some(error) = response.error.as_mut() {
+                error.data = Some(json!({"httpStatus":400,"reason":reason}));
+            }
+            return (StatusCode::OK, response);
+        }
         Err((status, message)) => {
             return (
                 status,

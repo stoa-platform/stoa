@@ -162,6 +162,15 @@ jobs:
           sudo apt-get install -y -qq age
           npm ci --ignore-scripts --no-audit --no-fund
           node_modules/.bin/playwright install chromium --only-shell
+          (cd ../shared && npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund)
+          (
+            cd ../control-plane-ui
+            npm ci --ignore-scripts --legacy-peer-deps --no-audit --no-fund
+            VITE_BASE_DOMAIN=localhost VITE_ENVIRONMENT=development \
+              VITE_API_URL=http://localhost:8000 VITE_KEYCLOAK_URL=http://localhost:8080 \
+              VITE_GATEWAY_URL=http://localhost:8081 VITE_PORTAL_URL=http://localhost:3002 \
+              VITE_APP_VERSION="$GITHUB_SHA" node_modules/.bin/vite build
+          )
           echo "STOA_CONSOLE_AUDIT=1" >> "$GITHUB_ENV"
 
       - name: Start published demo images
@@ -521,6 +530,24 @@ jobs:
           }
           run_smoke "${AT%,MCP}" UAC AT-0 AT-1 AT-2 AT-3 AT-4 AT-4b AT-5 AT-LLM
           run_smoke MCP AT-MCP
+          if [[ ${STOA_CONSOLE_AUDIT:-0} == 1 ]]; then
+            # A counter's first sample is the baseline, not an increase.
+            # Exercise the same authenticated tool on both sides of a scrape.
+            wait_for_calls() {
+              for _ in {1..15}; do
+                if curl -fsS --max-time 3 -G --data-urlencode "query=$1" http://localhost:9090/api/v1/query |
+                    jq -e '(.data.result[0].value[1] // "0" | tonumber) > 0' >/dev/null; then
+                  return 0
+                fi
+                sleep 2
+              done
+              fail "Prometheus did not observe the tenant tool counter"
+            }
+            metric='stoa_mcp_tools_calls_total{tenant_id="demo-tenant",tool="demo_httpbin_get"}'
+            wait_for_calls "sum($metric)"
+            run_smoke MCP AT-MCP
+            wait_for_calls "sum(increase(${metric}[1h]))"
+          fi
           unset mcp_token
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 

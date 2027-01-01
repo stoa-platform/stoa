@@ -1,6 +1,19 @@
 # Isolated demo audit only. No published collector ports.
 services:
+  # Use the checked-out Console and API, not the older application code
+  # shipped with the pinned demo runtime images. Keep the nginx entrypoint.
+  control-plane-ui:
+    volumes:
+      - ../../control-plane-ui/dist:/audit-ui:ro
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        cp -R /audit-ui/. /usr/share/nginx/html/
+        exec /docker-entrypoint.sh nginx -g 'daemon off;'
   control-plane-api:
+    volumes:
+      - ../../control-plane-api/src:/app/src:ro
     depends_on:
       opensearch-init:
         condition: service_completed_successfully

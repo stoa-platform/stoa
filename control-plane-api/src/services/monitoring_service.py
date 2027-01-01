@@ -466,7 +466,9 @@ class MonitoringService:
             hits = resp.get("hits", {}).get("hits", [])
 
             if not hits:
-                return None
+                # A successful route search is authoritative even when empty.
+                # Tempo cannot apply this filter. Keep the unfiltered fallback.
+                return [] if route else None
 
             transactions: list[APITransactionSummary] = []
             for hit in hits:

@@ -3,5 +3,5 @@
   "control-plane-ui": "1.19.3",
   "portal": "1.9.3",
   "stoa-gateway": "0.9.72",
-  "stoa-go": "0.3.17"
+  "stoa-go": "0.3.18"
 }

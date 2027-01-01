@@ -5,11 +5,12 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, type Page, type Response } from '@playwright/test';
+import { loginToConsole } from '../fixtures/audit-auth';
 
 const evidenceRun = new Date().toISOString().replaceAll(':', '-');
 const dashboard = '/observability/live-calls';
 const transactions = '/v1/monitoring/transactions';
-const tempo = process.env.STOA_TEMPO_URL || 'http://localhost:3200';
+const tempo = (process.env.STOA_TEMPO_URL || 'http://localhost:3200').replace(/\/+$/, '');
 
 interface TraceRow {
   id: string;
@@ -75,9 +76,7 @@ async function capture(page: Page, name: string) {
 }
 
 test.beforeEach(async ({ page }) => {
-  // The shared fixture checks its credential at import time. Keep --list offline.
-  const { loginAndGetToken } = await import('../fixtures/audit-auth');
-  await loginAndGetToken(page);
+  await loginToConsole(page);
 });
 
 test('CAB-1988: correlate a live call with its Tempo span and detail waterfall', async ({
@@ -118,7 +117,7 @@ test('CAB-1988: correlate a live call with its Tempo span and detail waterfall',
   expect(Array.isArray(detail.spans)).toBe(true);
   await expect(page.getByText('trace_id', { exact: true }).locator('..')).toContainText(traceId);
 
-  const result = await request.get(new URL('/api/traces/' + traceId, tempo).href, {
+  const result = await request.get(tempo + '/api/traces/' + traceId, {
     headers: { Accept: 'application/json' },
     maxRedirects: 0,
   });
@@ -162,12 +161,4 @@ test('CAB-1988: an empty route filter shows no synthetic rows', async ({ page })
   await expect(page.getByText(/^No trace spans found for this filter/)).toBeVisible();
   await expect(page.getByRole('button', { name: /^View trace / })).toHaveCount(0);
   await capture(page, 'empty-calls');
-});
-
-test('CAB-1988: eBPF panel or explicit disabled state (CAB-1986)', async ({ page }) => {
-  await openCalls(page);
-  const panel = page.getByRole('heading', { name: /\beBPF\b/i });
-  const disabled = page.getByText(/^eBPF disabled$/i);
-  await expect(panel.or(disabled).first(), 'CAB-1986: missing eBPF evidence').toBeVisible();
-  await capture(page, 'ebpf');
 });

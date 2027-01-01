@@ -22,9 +22,21 @@ PASS=0
 FAIL=0
 WARN=0
 
-pass() { ((PASS++)); echo "  ✅ $1"; }
-fail() { ((FAIL++)); echo "  ❌ $1"; }
-warn() { ((WARN++)); echo "  ⚠️  $1"; }
+TOKEN_EP="" REG_EP="" AUTH_EP="" CLIENT_ID=""
+
+# Plain assignments: ((PASS++)) returns 1 from zero and would trip "set -e".
+pass() { PASS=$((PASS + 1)); echo "  ✅ $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "  ❌ $1"; }
+warn() { WARN=$((WARN + 1)); echo "  ⚠️  $1"; }
+
+# RFC 8414 section 3.1: insert the well-known segment between the issuer's host
+# and path, after removing any trailing slash.
+metadata_url() {
+  local scheme="${1%%://*}" rest="${1#*://}"
+  rest="${rest%/}"
+  local host="${rest%%/*}"
+  echo "${scheme}://${host}/.well-known/oauth-authorization-server${rest#"$host"}"
+}
 
 echo "═══════════════════════════════════════════"
 echo "MCP OAuth 2.1 Flow Verification"
@@ -101,15 +113,25 @@ else
   fail "GET /.well-known/oauth-protected-resource → ${PRM_CODE} (expected 200)"
 fi
 
-# Check authorization_servers points to gateway (not Keycloak)
+# Check authorization_servers names the issuer, not the gateway
 AUTH_SERVER=$(echo "$PRM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('authorization_servers',[''])[0])" 2>/dev/null || echo "")
-if echo "$AUTH_SERVER" | grep -q "${GATEWAY_URL}"; then
-  pass "authorization_servers → ${AUTH_SERVER} (points to gateway)"
-elif echo "$AUTH_SERVER" | grep -qi "auth\.\|keycloak\|realms/"; then
-  fail "authorization_servers → ${AUTH_SERVER} (points to Keycloak, should be gateway!)"
+if [ -z "$AUTH_SERVER" ]; then
+  fail "authorization_servers missing"
+elif [ "${AUTH_SERVER%/}" = "$GATEWAY_URL" ]; then
+  fail "authorization_servers → ${AUTH_SERVER} (points to gateway, should be the issuer)"
 else
-  warn "authorization_servers → ${AUTH_SERVER} (unexpected value)"
+  pass "authorization_servers → ${AUTH_SERVER}"
 fi
+
+# The gateway is not an authorization server
+for document in oauth-authorization-server openid-configuration; do
+  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${GATEWAY_URL}/.well-known/${document}" 2>/dev/null || echo "000")
+  if [ "$HTTP_CODE" = "404" ]; then
+    pass "GET /.well-known/${document} → 404"
+  else
+    fail "GET /.well-known/${document} → ${HTTP_CODE} (expected 404)"
+  fi
+done
 
 # Check resource field
 RESOURCE=$(echo "$PRM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('resource',''))" 2>/dev/null || echo "")
@@ -125,7 +147,7 @@ echo "── Step 6: Authorization Server Metadata ──"
 
 # Discover from authorization_servers URL
 if [ -n "$AUTH_SERVER" ]; then
-  ASM_URL="${AUTH_SERVER%/}/.well-known/oauth-authorization-server"
+  ASM_URL=$(metadata_url "$AUTH_SERVER")
   ASM=$(curl -s "${ASM_URL}" 2>/dev/null || echo "{}")
   ASM_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${ASM_URL}" 2>/dev/null || echo "000")
 
@@ -142,18 +164,22 @@ if [ -n "$AUTH_SERVER" ]; then
   AUTH_METHODS=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(','.join(d.get('token_endpoint_auth_methods_supported',[])))" 2>/dev/null || echo "")
   PKCE=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(','.join(d.get('code_challenge_methods_supported',[])))" 2>/dev/null || echo "")
 
-  if echo "$TOKEN_EP" | grep -q "${GATEWAY_URL}"; then
-    pass "token_endpoint → ${TOKEN_EP} (proxied through gateway)"
-  elif [ -n "$TOKEN_EP" ]; then
-    warn "token_endpoint → ${TOKEN_EP} (direct to Keycloak, should be gateway proxy)"
+  # RFC 8414 section 3.3: a different issuer makes the metadata unusable
+  ISSUER=$(echo "$ASM" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('issuer',''))" 2>/dev/null || echo "")
+  if [ "$ISSUER" = "$AUTH_SERVER" ]; then
+    pass "issuer → ${ISSUER} (matches authorization_servers)"
+  else
+    fail "issuer → ${ISSUER} (expected ${AUTH_SERVER})"
+  fi
+
+  if [ -n "$TOKEN_EP" ]; then
+    pass "token_endpoint → ${TOKEN_EP}"
   else
     fail "token_endpoint missing"
   fi
 
-  if echo "$REG_EP" | grep -q "${GATEWAY_URL}"; then
-    pass "registration_endpoint → ${REG_EP} (proxied through gateway)"
-  elif [ -n "$REG_EP" ]; then
-    warn "registration_endpoint → ${REG_EP} (direct to Keycloak)"
+  if [ -n "$REG_EP" ]; then
+    pass "registration_endpoint → ${REG_EP}"
   else
     fail "registration_endpoint missing"
   fi
@@ -229,21 +255,21 @@ else
   warn "Skipping auth URL test — missing auth_endpoint or client_id"
 fi
 
-# ─── Step 9: Token Endpoint Proxy ───
+# ─── Step 9: Token Endpoint ───
 echo ""
-echo "── Step 9: Token Endpoint Proxy ──"
+echo "── Step 9: Token Endpoint ──"
 if [ -n "$TOKEN_EP" ]; then
-  # Send invalid token request — expect 400/401 (not 502/503 which would mean proxy broken)
+  # Send invalid token request — expect 400/401 (not 502/503)
   TOK_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "${TOKEN_EP}" \
     -H "Content-Type: application/x-www-form-urlencoded" \
     -d "grant_type=authorization_code&code=fake&redirect_uri=http://localhost:19876/callback&client_id=fake" 2>/dev/null || echo "000")
 
   if [ "$TOK_CODE" = "400" ] || [ "$TOK_CODE" = "401" ]; then
-    pass "Token endpoint proxy → ${TOK_CODE} (proxy works, rejected fake code correctly)"
+    pass "Token endpoint → ${TOK_CODE} (rejected fake code correctly)"
   elif [ "$TOK_CODE" = "502" ] || [ "$TOK_CODE" = "503" ]; then
-    fail "Token endpoint proxy → ${TOK_CODE} (proxy broken, can't reach Keycloak)"
+    fail "Token endpoint → ${TOK_CODE} (unavailable)"
   else
-    warn "Token endpoint proxy → ${TOK_CODE} (unexpected code)"
+    warn "Token endpoint → ${TOK_CODE} (unexpected code)"
   fi
 else
   warn "Skipping token endpoint test — no token_endpoint found"

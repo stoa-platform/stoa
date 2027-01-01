@@ -1,16 +1,15 @@
 ---
 source: tests/contract/oauth.rs
-assertion_line: 15
 expression: json
 ---
 {
   "authorization_servers": [
-    "http://localhost:8080"
+    "https://auth.example.com/realms/test-realm"
   ],
   "bearer_methods_supported": [
     "header"
   ],
-  "resource": "http://localhost:8080",
+  "resource": "https://mcp.example.com",
   "scopes_supported": [
     "openid",
     "profile",

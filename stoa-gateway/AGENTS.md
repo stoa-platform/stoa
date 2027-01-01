@@ -91,5 +91,5 @@ See the [Rust style guide](../.claude/docs/code-style-rust.md), [gateway benchma
 - Use `anyhow` for application errors, `thiserror` for library errors and prefer `?` for propagation.
 - Put tests in inline `#[cfg(test)] mod tests` modules and use `#[tokio::test]` for async tests.
 - `cargo test --all-features` requires librdkafka (brew or apt). `cargo test` suffices locally.
-- For OAuth, point `authorization_servers` at the gateway and strip `scope` during DCR. Exempt `/.well-known/*`, `/oauth/*` and `/mcp/*` from mTLS.
+- For OAuth, publish the canonical issuer (`Config::keycloak_issuer_url`, also used to validate `iss`) in `authorization_servers`, never the gateway or the internal Keycloak URL. Return 503 when it is not configured. Serve no authorization server metadata at the gateway root (404). Strip `scope` during DCR. Exempt `/.well-known/*`, `/oauth/*` and `/mcp/*` from mTLS.
 - Arena benchmarks use L0 (30-minute k6), L1 (AI readiness) and L2 (15-minute critical user journeys). Use the local echo backend for fair comparisons.

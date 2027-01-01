@@ -301,6 +301,17 @@ impl Config {
             .or_else(|| non_empty_trimmed(&self.keycloak_url))
     }
 
+    /// Return the canonical issuer: the exact value required in the `iss` claim
+    /// and published in `authorization_servers`.
+    ///
+    /// Built from the public `keycloak_url` only. The internal URL is never an
+    /// issuer. Returns `None` if the public URL is unset or blank.
+    pub fn keycloak_issuer_url(&self) -> Option<String> {
+        let base = non_empty_trimmed(&self.keycloak_url)?.trim_end_matches('/');
+        let realm = self.keycloak_realm.as_deref().unwrap_or("stoa");
+        Some(format!("{base}/realms/{realm}"))
+    }
+
     /// True only when running in explicit local dev mode without Keycloak
     /// and without a Control Plane.
     ///
@@ -664,6 +675,24 @@ mod tests {
         assert_eq!(
             config.keycloak_backend_url(),
             Some("http://keycloak.stoa-system.svc.cluster.local:8080")
+        );
+    }
+
+    #[test]
+    fn keycloak_issuer_url_uses_public_url_only() {
+        let mut config = Config {
+            keycloak_internal_url: Some("http://keycloak.internal:8080".to_string()),
+            ..Config::default()
+        };
+        assert_eq!(config.keycloak_issuer_url(), None);
+
+        config.keycloak_url = Some("  ".to_string());
+        assert_eq!(config.keycloak_issuer_url(), None);
+
+        config.keycloak_url = Some(" https://example.com/auth/ ".to_string());
+        assert_eq!(
+            config.keycloak_issuer_url().as_deref(),
+            Some("https://example.com/auth/realms/stoa")
         );
     }
 

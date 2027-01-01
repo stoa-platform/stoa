@@ -326,9 +326,7 @@ impl AppState {
         let policy_registry = Arc::new(PolicyRegistry::new());
 
         // Build JWT validator if Keycloak is configured (for user token validation)
-        let jwt_validator = if let Some(url) = keycloak_url {
-            let realm = config.keycloak_realm.as_deref().unwrap_or("stoa");
-            let issuer_url = format!("{}/realms/{}", url.trim_end_matches('/'), realm);
+        let jwt_validator = if let Some(issuer_url) = config.keycloak_issuer_url() {
             let client_id = config
                 .keycloak_client_id
                 .as_deref()

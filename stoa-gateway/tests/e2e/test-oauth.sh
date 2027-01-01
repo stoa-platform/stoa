@@ -12,31 +12,25 @@ fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1 — $2"; }
 
 echo "=== OAuth E2E Tests ==="
 
-# Scenario 13: GET /.well-known/oauth-protected-resource returns RFC 9728 JSON
-status=$(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY_URL/.well-known/oauth-protected-resource")
-body=$(curl -s "$GATEWAY_URL/.well-known/oauth-protected-resource")
-if [ "$status" = "200" ] && echo "$body" | grep -q '"resource"'; then
-  pass "GET /.well-known/oauth-protected-resource → RFC 9728"
+# Scenario 13: the E2E gateway has no Keycloak URL, so no issuer can be published
+body_file=$(mktemp)
+trap 'rm -f "$body_file"' EXIT
+status=$(curl -s -o "$body_file" -w '%{http_code}' "$GATEWAY_URL/.well-known/oauth-protected-resource")
+if [ "$status" = "503" ] && [ ! -s "$body_file" ]; then
+  pass "GET /.well-known/oauth-protected-resource → 503 without a document (no Keycloak)"
 else
-  fail "GET /.well-known/oauth-protected-resource" "status=$status body=$body"
+  fail "GET /.well-known/oauth-protected-resource" "expected empty 503, got status=$status body=$(cat "$body_file")"
 fi
 
-# Scenario 14: GET /.well-known/oauth-authorization-server returns RFC 8414 JSON
-status=$(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY_URL/.well-known/oauth-authorization-server")
-body=$(curl -s "$GATEWAY_URL/.well-known/oauth-authorization-server")
-if [ "$status" = "200" ] && echo "$body" | grep -q '"issuer"'; then
-  pass "GET /.well-known/oauth-authorization-server → RFC 8414"
-else
-  fail "GET /.well-known/oauth-authorization-server" "status=$status body=$body"
-fi
-
-# Scenario 15: GET /.well-known/openid-configuration returns 503 (no Keycloak URL)
-status=$(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY_URL/.well-known/openid-configuration")
-if [ "$status" = "503" ]; then
-  pass "GET /.well-known/openid-configuration → 503 (no Keycloak)"
-else
-  fail "GET /.well-known/openid-configuration" "expected 503, got $status"
-fi
+# Scenarios 14-15: the gateway is not an authorization server
+for document in oauth-authorization-server openid-configuration; do
+  status=$(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY_URL/.well-known/$document")
+  if [ "$status" = "404" ]; then
+    pass "GET /.well-known/$document → 404"
+  else
+    fail "GET /.well-known/$document" "expected 404, got $status"
+  fi
+done
 
 echo ""
 echo "OAuth: $PASS passed, $FAIL failed"

@@ -17,7 +17,6 @@ use jsonwebtoken::{crypto, Algorithm};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::AuditDecision;
@@ -187,20 +186,6 @@ pub(crate) struct DecisionRecord {
     pub tool: String,
     pub args_sha256: String,
     pub policy_version: Option<u64>,
-}
-
-/// Lowercase SHA-256 hex of compact UTF-8 JSON. Sort keys by Unicode code point
-/// recursively, including objects in arrays. Use serde_json's parsed number spelling
-/// (1 and 1.0 differ). Duplicate keys already collapsed to the last value, as
-/// forwarded to the tool. This is not RFC 8785.
-pub(crate) fn args_sha256(mut args: serde_json::Value) -> io::Result<String> {
-    args.sort_all_objects();
-    use std::fmt::Write as _;
-    let mut hex = String::with_capacity(64);
-    for byte in Sha256::digest(serde_json::to_vec(&args)?) {
-        write!(hex, "{byte:02x}").expect("writing to a string");
-    }
-    Ok(hex)
 }
 
 /// Callers choose this text. Keep what fits on one short line of a record.
@@ -406,7 +391,7 @@ mod tests {
             client: "client".into(),
             delegation_chain: vec!["agent".into()],
             tool: "echo".into(),
-            args_sha256: args_sha256(json!({"n": 1})).unwrap(),
+            args_sha256: "2bfd14f43d17fc7cea24e0917a8879b4b2f880b8baeec1b9d90fbaad655e71bd".into(),
             policy_version: Some(3),
         }
     }

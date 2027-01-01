@@ -1132,9 +1132,7 @@ mod tests {
     #[tokio::test]
     async fn regression_mcp_catalog_omits_retired_tools_in_both_modes() {
         use crate::control_plane::ToolProxyClient;
-        use crate::mcp::handlers::{
-            mcp_tools_call, mcp_tools_list, ToolsCallRequest, ToolsListRequest,
-        };
+        use crate::mcp::handlers::{mcp_tools_call, mcp_tools_list, ToolsListRequest};
         use crate::mcp::tools::stoa_tools::register_static_tools;
         use axum::body::to_bytes;
         use axum::extract::State;
@@ -1201,10 +1199,11 @@ mod tests {
                     State(state.clone()),
                     None,
                     HeaderMap::new(),
-                    Json(ToolsCallRequest {
-                        name: name.into(),
-                        arguments,
-                    }),
+                    crate::mcp::strict::JsonBytes(
+                        json!({"name":name,"arguments":arguments})
+                            .to_string()
+                            .into(),
+                    ),
                 )
                 .await;
                 assert_eq!(response.status(), StatusCode::NOT_FOUND, "{name}");

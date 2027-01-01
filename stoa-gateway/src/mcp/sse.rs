@@ -25,10 +25,13 @@ use crate::mcp::handlers::{
     extract_auth_context, list_permitted_tools, AuthContext, AuthError, InvalidToolToken,
     JournalUnavailable, StepUpRequired, ToolsCallRequest, DECISION_HEADER,
 };
-use crate::mcp::refusals;
 use crate::mcp::resources::read_permitted_tool_resource;
 use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::tools::ToolContext;
+use crate::mcp::{
+    refusals,
+    strict::{self, Rpc, ToolArguments},
+};
 use crate::metrics;
 use crate::optimization::{OptimizationSettings, TokenOptimizer};
 use crate::state::AppState;
@@ -249,24 +252,30 @@ async fn handle_sse_post_inner(
     params: SseQueryParams,
     body: Bytes,
 ) -> Response {
-    // === Phase 5: Batch Request Detection (MCP 2025-03-26) ===
-    let parsed: Value = match serde_json::from_slice(&body) {
-        Ok(v) => v,
+    let (parsed, arguments) = match strict::rpc(&body) {
+        Ok(Rpc::Batch(items)) => return handle_batch_request(state, parts, params, items).await,
+        Ok(Rpc::Single(Ok(value))) => value,
+        Ok(Rpc::Single(Err(id))) => {
+            let identity = request_mcp_http_identity(&state, &parts).await;
+            let auth = match crate::mcp::handlers::auth_context_from_identity(&state, identity) {
+                Ok(auth) => auth,
+                Err(error) => {
+                    return rpc_auth_failure(&state, error, id, Some(ToolsCallRequest::default()))
+                        .await
+                }
+            };
+            let reply = duplicate_reply(&state, &auth, id).await;
+            return single_response(reply, &parts.headers, HeaderMap::new(), None);
+        }
         Err(e) => {
             return Json(JsonRpcResponse::error(
                 None,
                 PARSE_ERROR,
-                format!("Parse error: {}", e),
+                format!("Parse error: {e}"),
             ))
-            .into_response();
+            .into_response()
         }
     };
-
-    // Detect batch vs single request
-    if parsed.is_array() {
-        // Batch request - process all and return array
-        return handle_batch_request(state, parts, params, parsed).await;
-    }
 
     // Single request - parse and process
     let request: JsonRpcRequest = match serde_json::from_value(parsed) {
@@ -332,13 +341,14 @@ async fn handle_sse_post_inner(
         Ok(auth) => auth,
         Err(error) => {
             let call = json!({"method": request.method, "params": request.params});
-            let call = refusals::rpc_tool_call(&call);
+            let call = refusals::rpc_tool_call(&[Ok((call, arguments))]);
             return rpc_auth_failure(&state, error, request.id, call).await;
         }
     };
     if auth.challenge_only() {
         let mut limits = HeaderMap::new();
-        let reply = handle_tools_call(&state, &request, &headers, "", auth, &mut limits).await;
+        let reply =
+            handle_tools_call(&state, &request, &headers, "", auth, &mut limits, arguments).await;
         return single_response(reply, &headers, limits, None);
     }
     let owner = SessionOwner::from_auth(&auth);
@@ -370,7 +380,16 @@ async fn handle_sse_post_inner(
         "ping" => handle_ping(&request),
         "tools/list" => handle_tools_list(&state, &request, &ctx).await,
         "tools/call" => {
-            handle_tools_call(&state, &request, &headers, &session_id, auth, &mut limits).await
+            handle_tools_call(
+                &state,
+                &request,
+                &headers,
+                &session_id,
+                auth,
+                &mut limits,
+                arguments,
+            )
+            .await
         }
         "resources/list" => handle_resources_list(&state, &request, &ctx).await,
         "resources/read" => handle_resources_read(&state, &request, &ctx).await,
@@ -688,29 +707,17 @@ async fn handle_batch_request(
     state: AppState,
     parts: Parts,
     params: SseQueryParams,
-    batch: Value,
+    requests: Vec<strict::Item>,
 ) -> Response {
     let identity = request_mcp_http_identity(&state, &parts).await;
     let headers = parts.headers;
     let auth = match crate::mcp::handlers::auth_context_from_identity(&state, identity) {
         Ok(auth) => auth,
         Err(error) => {
-            let call = refusals::rpc_tool_call(&batch);
+            let call = refusals::rpc_tool_call(&requests);
             return rpc_auth_failure(&state, error, None, call).await;
         }
     };
-    let requests: Vec<Value> = match batch.as_array() {
-        Some(arr) => arr.clone(),
-        None => {
-            return Json(JsonRpcResponse::error(
-                None,
-                INVALID_REQUEST,
-                "Expected array for batch request",
-            ))
-            .into_response();
-        }
-    };
-
     // Empty batch returns empty array
     if requests.is_empty() {
         return Json::<Vec<JsonRpcResponse>>(vec![]).into_response();
@@ -730,6 +737,10 @@ async fn handle_batch_request(
             };
 
             async move {
+                let (req_value, arguments) = match req_value {
+                    Ok(value) => value,
+                    Err(id) => return duplicate_reply(&state, &auth, id).await,
+                };
                 // Parse individual request
                 let request: JsonRpcRequest = match serde_json::from_value(req_value.clone()) {
                     Ok(r) => r,
@@ -745,7 +756,15 @@ async fn handle_batch_request(
                 };
 
                 // Route to appropriate handler
-                process_authenticated_request(&state, &headers, &params_clone, request, auth).await
+                process_authenticated_request(
+                    &state,
+                    &headers,
+                    &params_clone,
+                    request,
+                    auth,
+                    arguments,
+                )
+                .await
             }
         })
         .collect();
@@ -768,12 +787,27 @@ async fn handle_batch_request(
     resp
 }
 
-/// Process a single JSON-RPC request (used by both single and batch handlers)
+#[cfg(test)]
 pub async fn process_single_request(
     state: &AppState,
     headers: &HeaderMap,
     params: &SseQueryParams,
     request: JsonRpcRequest,
+) -> JsonRpcResponse {
+    let Rpc::Single(Ok((_, arguments))) =
+        strict::rpc(&serde_json::to_vec(&request).unwrap()).unwrap()
+    else {
+        panic!("invalid fixture")
+    };
+    process_ws_request(state, headers, params, request, arguments).await
+}
+
+pub(super) async fn process_ws_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    params: &SseQueryParams,
+    request: JsonRpcRequest,
+    arguments: ToolArguments,
 ) -> JsonRpcResponse {
     // Validate JSON-RPC version
     if request.jsonrpc != "2.0" {
@@ -791,7 +825,7 @@ pub async fn process_single_request(
         Ok(auth) => auth,
         Err((_, message)) => return JsonRpcResponse::error(request.id, -32001, message),
     };
-    process_authenticated_request(state, headers, params, request, auth).await
+    process_authenticated_request(state, headers, params, request, auth, arguments).await
 }
 
 async fn process_authenticated_request(
@@ -800,6 +834,7 @@ async fn process_authenticated_request(
     params: &SseQueryParams,
     request: JsonRpcRequest,
     auth: AuthContext,
+    arguments: ToolArguments,
 ) -> JsonRpcResponse {
     if request.jsonrpc != "2.0" {
         return JsonRpcResponse::error(request.id, INVALID_REQUEST, "Invalid JSON-RPC version");
@@ -827,7 +862,16 @@ async fn process_authenticated_request(
             // A batch or a WebSocket has no HTTP status per call: the JSON-RPC error
             // carries the refusal and the other results stay readable.
             let limits = &mut HeaderMap::new();
-            handle_tools_call(state, &request, headers, &session_id, auth, limits).await
+            handle_tools_call(
+                state,
+                &request,
+                headers,
+                &session_id,
+                auth,
+                limits,
+                arguments,
+            )
+            .await
         }
         "resources/list" => handle_resources_list(state, &request, &ctx).await,
         "resources/read" => handle_resources_read(state, &request, &ctx).await,
@@ -1016,6 +1060,7 @@ async fn handle_tools_call(
     session_id: &str,
     auth: AuthContext,
     limits: &mut HeaderMap,
+    arguments: ToolArguments,
 ) -> JsonRpcResponse {
     let params = match &request.params {
         Some(params) => params,
@@ -1029,10 +1074,6 @@ async fn handle_tools_call(
             return JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, "Missing tool name")
         }
     };
-    let arguments = params
-        .get("arguments")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
     let call = ToolsCallRequest { name, arguments };
     let response = match refusals::charge_rpc_call(state, &auth, &call).await {
         Some(refused) => refused,
@@ -1095,12 +1136,43 @@ async fn handle_tools_call(
     reply
 }
 
+fn input_error(id: Option<Value>, response: &Response) -> Option<JsonRpcResponse> {
+    let refusal = *response.extensions().get::<refusals::InputRefusal>()?;
+    let code = match refusal {
+        refusals::InputRefusal::Duplicate => INVALID_REQUEST,
+        refusals::InputRefusal::TypeMismatch => INVALID_PARAMS,
+    };
+    let mut reply = JsonRpcResponse::error(id, code, "Tool call rejected");
+    let mut data = json!({"httpStatus":400,"reason":refusal.reason()});
+    if let Some(decision) = response
+        .headers()
+        .get(DECISION_HEADER)
+        .and_then(|v| v.to_str().ok())
+    {
+        data["decision_id"] = json!(decision);
+    }
+    reply.error.as_mut()?.data = Some(data);
+    Some(reply)
+}
+
+pub(crate) async fn duplicate_reply(
+    state: &AppState,
+    auth: &AuthContext,
+    id: Option<Value>,
+) -> JsonRpcResponse {
+    let response = refusals::duplicate(state, auth).await;
+    input_error(id, &response).expect("typed duplicate refusal")
+}
+
 async fn tool_call_reply(
     state: &AppState,
     request: &JsonRpcRequest,
     session_id: &str,
     response: Response,
 ) -> JsonRpcResponse {
+    if let Some(reply) = input_error(request.id.clone(), &response) {
+        return reply;
+    }
     let status = response.status();
     let refusal = response
         .extensions()

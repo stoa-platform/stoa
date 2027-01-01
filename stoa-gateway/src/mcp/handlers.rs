@@ -33,6 +33,7 @@ use crate::control_plane::{
 use crate::federation::context::allows_tool_call as federation_allows_tool_call;
 use crate::federation::FederationCache;
 use crate::guardrails::{GuardrailMetricDecision, GuardrailMetricEvent, GuardrailPolicyStore};
+use crate::mcp::strict::ToolArguments;
 use crate::mcp::tools::{
     record_tool_result, Tool, ToolContext, ToolDefinition, ToolError, ToolRegistry,
 };
@@ -62,8 +63,14 @@ pub struct ToolsListResponse {
     pub next_cursor: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Clone, Default)]
 pub struct ToolsCallRequest {
+    pub name: String,
+    pub arguments: ToolArguments,
+}
+
+#[derive(Deserialize)]
+pub(super) struct WireCall {
     pub name: String,
     #[serde(default)]
     pub arguments: Value,
@@ -87,7 +94,7 @@ pub enum ToolContent {
 
 /// Identity used by every MCP transport. Only validated claims can populate it.
 #[derive(Clone)]
-pub(super) struct AuthContext {
+pub(crate) struct AuthContext {
     acr: Option<Acr>,
     auth_time: Option<i64>,
     authorization_details: Option<Value>,
@@ -131,7 +138,7 @@ impl AuthContext {
 
     /// Match one RFC 9396 entry against the canonical tool and the forwarded arguments.
     /// Omitted arguments are null for REST and A2A, {} for MCP JSON-RPC.
-    fn allows_tool_call(&self, tool: &dyn Tool, arguments: &Value) -> bool {
+    fn allows_tool_call(&self, tool: &dyn Tool, arguments: &ToolArguments) -> bool {
         let optional = !tool.requires_authorization_details();
         let Some(details) = &self.authorization_details else {
             return optional;
@@ -150,7 +157,10 @@ impl AuthContext {
         if calls.peek().is_none() {
             return optional;
         }
-        let Ok(hash) = crate::audit::decision_journal::args_sha256(arguments.clone()) else {
+        if !tool.preserves_literals() && arguments.rewritten() {
+            return false;
+        }
+        let Ok(hash) = arguments.digest() else {
             return false;
         };
         calls.any(|e| e["tool"] == tool.name() && e["args_sha256"] == hash)
@@ -246,12 +256,29 @@ impl AuthContext {
     }
 }
 
+pub(crate) fn guardrails_for(
+    state: &AppState,
+    tenant: &str,
+) -> crate::guardrails::GuardrailsConfig {
+    let global_guardrails_cfg = crate::guardrails::GuardrailsConfig {
+        pii_enabled: state.config.guardrails_pii_enabled,
+        pii_redact: state.config.guardrails_pii_redact,
+        injection_enabled: state.config.guardrails_injection_enabled,
+        content_filter_enabled: state.config.guardrails_content_filter_enabled,
+        prompt_guard_enabled: state.config.prompt_guard_enabled,
+        prompt_guard_action: state.config.prompt_guard_action,
+    };
+    state
+        .guardrail_policy_store
+        .resolve(tenant, &global_guardrails_cfg)
+}
+
 /// Authorize A2A using the same identity, CP permissions, allowlists and OPA policy as MCP.
 pub(crate) async fn request_tool_context(
     state: &AppState,
     headers: &HeaderMap,
     tool_name: &str,
-    arguments: &Value,
+    arguments: &ToolArguments,
 ) -> Result<(ToolContext, Arc<dyn Tool>), AuthError> {
     let auth = extract_auth_context(state, headers).await?;
     // Resolve aliases before deciding so the canonical tool is what gets
@@ -278,7 +305,17 @@ pub(crate) async fn request_tool_context(
     if auth.step_up_challenge(tool.as_ref()).is_some() {
         return Err((StatusCode::UNAUTHORIZED, "insufficient_user_authentication"));
     }
+    if arguments.type_mismatch(&tool.input_schema()) {
+        tool.check_caller(&ctx)
+            .map_err(|_| (StatusCode::FORBIDDEN, "Tool call rejected"))?;
+        refusals::mismatch(state, &auth, tool.name(), arguments).await;
+        return Err((
+            StatusCode::BAD_REQUEST,
+            refusals::InputRefusal::TypeMismatch.reason(),
+        ));
+    }
     if !auth.allows_tool_call(tool.as_ref(), arguments) {
+        refusals::binding_denied(state, &auth, tool.name(), arguments).await;
         return Err((StatusCode::FORBIDDEN, "Tool call not authorized"));
     }
     Ok((ctx, tool))
@@ -589,6 +626,7 @@ impl ToolCatalogAuthorization {
 
 /// Applies the primary call's per-tool checks to each fallback target.
 struct FallbackRequestAuthorizer<'a> {
+    mismatch: parking_lot::Mutex<Option<Response>>,
     state: &'a AppState,
     auth: &'a AuthContext,
 }
@@ -599,7 +637,7 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         &self,
         requested: &str,
         tool: &dyn Tool,
-        arguments: &Value,
+        arguments: &ToolArguments,
         ctx: &ToolContext,
     ) -> Result<(), String> {
         // Approval of the primary operation never covers an alternate target.
@@ -618,7 +656,15 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
         if self.auth.step_up_challenge(tool).is_some() {
             return Err("Step-up authentication required".into());
         }
+        if arguments.type_mismatch(&tool.input_schema()) {
+            tool.check_caller(ctx)
+                .map_err(|_| "Tool call rejected".to_string())?;
+            let response = refusals::mismatch(self.state, self.auth, tool.name(), arguments).await;
+            *self.mismatch.lock() = Some(response);
+            return Err(refusals::InputRefusal::TypeMismatch.reason().into());
+        }
         if !self.auth.allows_tool_call(tool, arguments) {
+            refusals::binding_denied(self.state, self.auth, tool.name(), arguments).await;
             return Err("Tool call not authorized".into());
         }
         Ok(())
@@ -671,7 +717,7 @@ async fn tool_auth_context(
     verified_tool_auth_context(state, sender.into_user())
 }
 
-pub(super) fn verified_tool_auth_context(
+pub(crate) fn verified_tool_auth_context(
     state: &AppState,
     user: crate::auth::middleware::AuthenticatedUser,
 ) -> Result<AuthContext, AuthError> {
@@ -869,6 +915,17 @@ pub async fn mcp_rest_tools_list(
     Json(tools).into_response()
 }
 
+async fn duplicate_body(
+    state: &AppState,
+    headers: &HeaderMap,
+    sender: Option<Extension<VerifiedSender>>,
+) -> Response {
+    match tool_auth_context(state, headers, sender).await {
+        Ok(auth) => refusals::duplicate(state, &auth).await,
+        Err(error) => refusals::auth(state, error.1, None, auth_failure(error)).await,
+    }
+}
+
 /// POST /mcp/v1/tools/invoke — REST-style tool invocation
 ///
 /// Accepts `{"tool": "name", "arguments": {...}}` and delegates to the
@@ -887,8 +944,13 @@ pub async fn mcp_rest_tools_invoke(
     State(state): State<AppState>,
     sender: Option<Extension<VerifiedSender>>,
     headers: HeaderMap,
-    Json(request): Json<InvokeMessage>,
+    request: crate::mcp::strict::JsonBytes,
 ) -> impl IntoResponse {
+    let (request, tree) = match super::strict::rest::<InvokeMessage>(&request.0) {
+        Ok(Some(request)) => request,
+        Ok(None) => return duplicate_body(&state, &headers, sender).await,
+        Err(response) => return *response,
+    };
     let request = match request {
         InvokeMessage::Call(request) => request,
         InvokeMessage::Reply {
@@ -911,11 +973,14 @@ pub async fn mcp_rest_tools_invoke(
         }
     };
     // Delegate to the existing mcp_tools_call pipeline via internal conversion
+    let Some(arguments) = tree.arguments(request.arguments) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
     let call_request = ToolsCallRequest {
         name: request.tool,
-        arguments: request.arguments,
+        arguments,
     };
-    mcp_tools_call(State(state), sender, headers, Json(call_request)).await
+    rest_call(state, sender, headers, call_request).await
 }
 
 /// POST /mcp/tools/list - List available tools
@@ -997,6 +1062,7 @@ struct ToolDecision<'a> {
     state: &'a AppState,
     auth: &'a AuthContext,
     request: &'a ToolsCallRequest,
+    arguments: &'a ToolArguments,
     request_id: &'a str,
     policy_version: Option<u64>,
     approval_gated: bool,
@@ -1052,7 +1118,7 @@ fn idempotency_refusal(
 
 impl ToolDecision<'_> {
     async fn record(&self, reason: Option<&'static str>) -> std::io::Result<Option<DecisionMeta>> {
-        use crate::audit::decision_journal::{args_sha256, bounded, DecisionRecord};
+        use crate::audit::decision_journal::{bounded, DecisionRecord};
         use crate::audit::AuditDecision;
 
         let decision_id = uuid::Uuid::new_v4();
@@ -1063,7 +1129,7 @@ impl ToolDecision<'_> {
         let auth = self.auth;
         journal
             .append(DecisionRecord {
-                schema_version: 1,
+                schema_version: 2,
                 decision_id,
                 occurred_at: chrono::Utc::now(),
                 outcome: if reason.is_some() {
@@ -1077,7 +1143,7 @@ impl ToolDecision<'_> {
                 client: auth.consumer_id.clone(),
                 delegation_chain: auth.delegation_chain(),
                 tool: bounded(&self.request.name),
-                args_sha256: args_sha256(self.request.arguments.clone())?,
+                args_sha256: self.arguments.digest()?,
                 policy_version: self.policy_version,
             })
             .await?;
@@ -1184,7 +1250,33 @@ pub async fn mcp_tools_call(
     State(state): State<AppState>,
     sender: Option<Extension<VerifiedSender>>,
     headers: HeaderMap,
-    Json(request): Json<ToolsCallRequest>,
+    request: crate::mcp::strict::JsonBytes,
+) -> Response {
+    let (request, tree) = match super::strict::rest::<WireCall>(&request.0) {
+        Ok(Some(request)) => request,
+        Ok(None) => return duplicate_body(&state, &headers, sender).await,
+        Err(response) => return *response,
+    };
+    let Some(arguments) = tree.arguments(request.arguments) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    rest_call(
+        state,
+        sender,
+        headers,
+        ToolsCallRequest {
+            name: request.name,
+            arguments,
+        },
+    )
+    .await
+}
+
+async fn rest_call(
+    state: AppState,
+    sender: Option<Extension<VerifiedSender>>,
+    headers: HeaderMap,
+    request: ToolsCallRequest,
 ) -> Response {
     let auth = match sender
         .map(|Extension(s)| verified_tool_auth_context(&state, s.into_user()))
@@ -1324,6 +1416,7 @@ async fn mcp_tools_call_inner(
         state: &state,
         auth: &auth,
         request: &request,
+        arguments: &request.arguments,
         request_id: &request_id,
         policy_version: None,
         approval_gated: false,
@@ -1666,24 +1759,14 @@ async fn mcp_tools_call_inner(
         guardrails.reason = tracing::field::Empty,
     )
     .entered();
-    let global_guardrails_cfg = crate::guardrails::GuardrailsConfig {
-        pii_enabled: state.config.guardrails_pii_enabled,
-        pii_redact: state.config.guardrails_pii_redact,
-        injection_enabled: state.config.guardrails_injection_enabled,
-        content_filter_enabled: state.config.guardrails_content_filter_enabled,
-        prompt_guard_enabled: state.config.prompt_guard_enabled,
-        prompt_guard_action: state.config.prompt_guard_action,
-    };
-    let guardrails_cfg = state
-        .guardrail_policy_store
-        .resolve(&auth.tenant_id, &global_guardrails_cfg);
+    let guardrails_cfg = guardrails_for(&state, &auth.tenant_id);
     // Track guardrail action for X-Stoa-Guardrail response header
     let mut guardrail_action: Option<&str> = None;
     let (guardrails_outcome, guardrail_metric_events) =
         crate::guardrails::check_request_with_metric_events(
             &guardrails_cfg,
             &request.name,
-            &request.arguments,
+            request.arguments.value(),
         );
     record_mcp_guardrail_metric_events(&deployment_mode, &guardrail_metric_events);
     let arguments = match guardrails_outcome {
@@ -1696,7 +1779,19 @@ async fn mcp_tools_call_inner(
             warn!(tool = %request.name, "PII detected and redacted in arguments");
             tracing::Span::current().record("guardrails.action", "pii-redacted");
             guardrail_action = Some("pii-redacted");
-            redacted
+            let Some(masked) = request.arguments.redacted(redacted) else {
+                drop(_guardrails_span);
+                let empty = ToolArguments::default();
+                decision.arguments = &empty;
+                return decision
+                    .deny(
+                        "authorization_details_mismatch",
+                        StatusCode::FORBIDDEN,
+                        "Tool call not authorized",
+                    )
+                    .await;
+            };
+            masked
         }
         crate::guardrails::GuardrailsOutcome::Sensitive { rule, category } => {
             metrics::record_guardrails_content_filter("sensitive", category);
@@ -1746,6 +1841,7 @@ async fn mcp_tools_call_inner(
             return Ok(resp);
         }
     };
+    decision.arguments = &arguments;
     drop(_guardrails_span);
 
     // CAB-1337 Phase 2: Token budget pre-execution check
@@ -1777,7 +1873,7 @@ async fn mcp_tools_call_inner(
             }
             crate::guardrails::BudgetStatus::OK => {}
         }
-        let input_tokens = crate::guardrails::estimate_json(&arguments);
+        let input_tokens = crate::guardrails::estimate_json(arguments.value());
         tracker.record_usage(&auth.tenant_id, input_tokens);
         metrics::record_token_budget_usage(&auth.tenant_id, "input", input_tokens);
     }
@@ -1875,7 +1971,11 @@ async fn mcp_tools_call_inner(
 
     let _opa_span = tracing::info_span!("policy.opa", otel.kind = "internal").entered();
     let t_policy_start = Instant::now();
-    let rights = source_rights::context(state.source_rights_trust.as_deref(), &headers, &arguments);
+    let rights = source_rights::context(
+        state.source_rights_trust.as_deref(),
+        &headers,
+        arguments.value(),
+    );
     if let Err(e) = check_tool_policy_with(&state.uac_enforcer, tool.as_ref(), &ctx, rights, false)
     {
         let t_gateway = start.elapsed().as_millis() as u64;
@@ -1920,6 +2020,24 @@ async fn mcp_tools_call_inner(
             .await?;
         let marker = Extension(StepUpRequired(challenge.clone()));
         return Ok((marker, [("www-authenticate", challenge)], denied).into_response());
+    }
+
+    if arguments.type_mismatch(&tool.input_schema()) {
+        if tool.check_caller(&ctx).is_err() {
+            return decision
+                .deny(
+                    "caller_forbidden",
+                    StatusCode::FORBIDDEN,
+                    "Tool call not authorized",
+                )
+                .await;
+        }
+        let refusal = refusals::InputRefusal::TypeMismatch;
+        let mut response = decision
+            .deny(refusal.reason(), StatusCode::BAD_REQUEST, refusal.reason())
+            .await?;
+        response.extensions_mut().insert(refusal);
+        return Ok(response);
     }
 
     if !auth.allows_tool_call(tool.as_ref(), &arguments) {
@@ -2020,7 +2138,7 @@ async fn mcp_tools_call_inner(
         let cache_result = async {
             state
                 .semantic_cache
-                .get(&request.name, &auth.tenant_id, &request.arguments)
+                .get(&request.name, &auth.tenant_id, &arguments)
                 .await
         }
         .instrument(tracing::info_span!(
@@ -2127,7 +2245,7 @@ async fn mcp_tools_call_inner(
             return Ok(idempotency_refusal(refusal, &auth.tenant_id, meta));
         }
     }
-    let execution = tool.execute_with_approval(arguments.clone(), &ctx, approval);
+    let execution = tool.execute_exact(&arguments, &ctx, approval);
     let primary_result = match &reservation {
         Some(idempotency::Reservation::Postgres(_)) => {
             idempotency::bounded_postgres_execution(execution).await
@@ -2144,22 +2262,30 @@ async fn mcp_tools_call_inner(
     let result = if reservation.is_some() {
         primary_result
     } else {
-        crate::resilience::execute_or_direct(
+        let authorizer = FallbackRequestAuthorizer {
+            state: &state,
+            auth: &auth,
+            mismatch: Default::default(),
+        };
+        let result = crate::resilience::execute_or_direct(
             &state.fallback_chain,
             &state.circuit_breakers,
             &state.tool_registry,
             &request.name,
-            arguments,
+            &arguments,
             &FallbackCaller {
                 ctx: &ctx,
-                authorizer: &FallbackRequestAuthorizer {
-                    state: &state,
-                    auth: &auth,
-                },
+                authorizer: &authorizer,
             },
             primary_result,
         )
-        .await
+        .await;
+        if result.is_err() {
+            if let Some(response) = authorizer.mismatch.into_inner() {
+                return Ok(response);
+            }
+        }
+        result
     };
 
     match result {
@@ -2238,7 +2364,7 @@ async fn mcp_tools_call_inner(
                         async {
                             state
                                 .semantic_cache
-                                .put(&request.name, &auth.tenant_id, &request.arguments, json_val)
+                                .put(&request.name, &auth.tenant_id, &arguments, json_val)
                                 .await;
                         }
                         .instrument(tracing::info_span!(

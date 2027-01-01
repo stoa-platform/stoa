@@ -34,7 +34,10 @@ impl Sandbox {
     }
 
     pub(in crate::mcp) fn replica(&self) -> Arc<Store> {
-        Arc::new(Store(Backend::Postgres(self.database())))
+        Arc::new(Store(
+            Backend::Postgres(self.database()),
+            Default::default(),
+        ))
     }
 
     fn database(&self) -> Arc<Database> {

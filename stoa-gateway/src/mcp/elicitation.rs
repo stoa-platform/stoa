@@ -221,7 +221,7 @@ impl Drop for Pending<'_> {
     }
 }
 
-fn approval_message(tool: &str, action: Action, arguments: &Value) -> String {
+fn approval_message(tool: &str, action: Action, arguments: &impl Serialize) -> String {
     // Limit serialization itself so large inputs never become large prompts.
     let mut buffer = [0; 320];
     let mut output = std::io::Cursor::new(&mut buffer[..]);
@@ -241,7 +241,7 @@ pub(super) async fn request_approval(
     auth: &AuthContext,
     tool: &str,
     action: Action,
-    arguments: &Value,
+    arguments: &super::strict::ToolArguments,
 ) -> Option<HumanApproval> {
     let schema = json!({
         "type":"object", "properties":{"approved":{"type":"boolean"}}, "required":["approved"]

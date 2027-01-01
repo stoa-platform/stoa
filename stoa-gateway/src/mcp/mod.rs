@@ -21,6 +21,7 @@ pub(crate) mod refusals;
 pub mod resources;
 pub mod session;
 pub mod sse;
+pub(crate) mod strict;
 pub mod tools;
 pub mod ws;
 

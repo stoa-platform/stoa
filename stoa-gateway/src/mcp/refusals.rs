@@ -16,12 +16,12 @@ use axum::{
     http::{Method, Request},
     response::Response,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::handlers::{
     verified_tool_auth_context, AuthContext, InvokeMessage, ToolsCallRequest, DECISION_HEADER,
 };
-use crate::audit::decision_journal::{args_sha256, bounded, DecisionJournal, DecisionRecord};
+use crate::audit::decision_journal::{bounded, DecisionJournal, DecisionRecord};
 use crate::audit::AuditDecision;
 use crate::auth::middleware::AuthenticatedUser;
 use crate::metrics::DECISION_JOURNAL_SKIPPED_TOTAL;
@@ -45,24 +45,113 @@ pub(crate) fn auth_reason(message: &str) -> &'static str {
     }
 }
 
-/// The tool call in a JSON-RPC body. A batch refused as a whole gets one record,
-/// which names the tool only when the batch holds a single call.
-pub(super) fn rpc_tool_call(body: &Value) -> Option<ToolsCallRequest> {
-    let parse = |request: &Value| {
+#[derive(Clone, Copy)]
+pub(super) enum InputRefusal {
+    Duplicate,
+    TypeMismatch,
+}
+
+impl InputRefusal {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Duplicate => "duplicate_json_key",
+            Self::TypeMismatch => "argument_type_mismatch",
+        }
+    }
+    pub(super) fn response(self) -> Response {
+        use axum::response::IntoResponse;
+        let mut response = (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::Json(json!({"reason":self.reason()})),
+        )
+            .into_response();
+        response.extensions_mut().insert(self);
+        response
+    }
+}
+
+pub(super) async fn mismatch(
+    state: &AppState,
+    auth: &AuthContext,
+    tool: &str,
+    arguments: &super::strict::ToolArguments,
+) -> Response {
+    let refusal = InputRefusal::TypeMismatch;
+    target_denial(
+        state,
+        auth,
+        tool,
+        arguments,
+        refusal.reason(),
+        refusal.response(),
+    )
+    .await
+}
+
+pub(super) async fn binding_denied(
+    state: &AppState,
+    auth: &AuthContext,
+    tool: &str,
+    arguments: &super::strict::ToolArguments,
+) {
+    use axum::response::IntoResponse;
+    target_denial(
+        state,
+        auth,
+        tool,
+        arguments,
+        "authorization_details_mismatch",
+        axum::http::StatusCode::FORBIDDEN.into_response(),
+    )
+    .await;
+}
+
+/// A2A and fallback targets have their own admissions outside the main
+/// handler. Record the canonical target and the effective arguments.
+async fn target_denial(
+    state: &AppState,
+    auth: &AuthContext,
+    tool: &str,
+    arguments: &super::strict::ToolArguments,
+    reason: &'static str,
+    response: Response,
+) -> Response {
+    let call = ToolsCallRequest {
+        name: tool.to_owned(),
+        arguments: arguments.clone(),
+    };
+    match budgeted_journal(state, Some(auth), true) {
+        Some(journal) => append(journal, reason, Some(auth), Some(call), response).await,
+        None => response,
+    }
+}
+
+pub(super) async fn duplicate(state: &AppState, auth: &AuthContext) -> Response {
+    let refusal = InputRefusal::Duplicate;
+    let response = refusal.response();
+    match budgeted_journal(state, Some(auth), true) {
+        Some(journal) => append(journal, refusal.reason(), Some(auth), None, response).await,
+        None => response,
+    }
+}
+
+/// A refused batch has a reliable tool only for one unambiguous call.
+pub(super) fn rpc_tool_call(batch: &[super::strict::Item]) -> Option<ToolsCallRequest> {
+    let mut calls = batch.iter().filter_map(|item| {
+        let Ok((request, arguments)) = item else {
+            return Some(ToolsCallRequest::default());
+        };
         let params = (request["method"] == "tools/call").then(|| &request["params"])?;
         Some(ToolsCallRequest {
             name: params["name"].as_str().unwrap_or_default().to_owned(),
-            arguments: params.get("arguments").cloned().unwrap_or(json!({})),
+            arguments: arguments.clone(),
         })
-    };
-    let Some(batch) = body.as_array() else {
-        return parse(body);
-    };
-    let mut calls = batch.iter().filter_map(parse);
+    });
     let first = calls.next()?;
-    Some(match calls.next() {
-        None => first,
-        Some(_) => ToolsCallRequest::default(),
+    Some(if calls.next().is_some() {
+        ToolsCallRequest::default()
+    } else {
+        first
     })
 }
 
@@ -77,14 +166,18 @@ async fn rest_tool_call(path: &str, body: Body) -> Option<ToolsCallRequest> {
 
 pub(crate) fn parse_rest_call(path: &str, body: &[u8]) -> Option<ToolsCallRequest> {
     if path == "/mcp/tools/call" {
-        return serde_json::from_slice(body).ok();
+        let (call, tree) = super::strict::rest::<super::handlers::WireCall>(body).ok()??;
+        return Some(ToolsCallRequest {
+            name: call.name,
+            arguments: tree.arguments(call.arguments)?,
+        });
     }
-    match serde_json::from_slice(body).ok()? {
-        InvokeMessage::Call(call) => Some(ToolsCallRequest {
+    match super::strict::rest(body).ok()?? {
+        (InvokeMessage::Call(call), tree) => Some(ToolsCallRequest {
             name: call.tool,
-            arguments: call.arguments,
+            arguments: tree.arguments(call.arguments)?,
         }),
-        InvokeMessage::Reply { .. } => None,
+        (InvokeMessage::Reply { .. }, _) => None,
     }
 }
 
@@ -123,7 +216,7 @@ async fn append(
     let (tool, arguments) = call.map_or_else(Default::default, |c| (c.name, c.arguments));
     let written = async {
         let record = DecisionRecord {
-            schema_version: 1,
+            schema_version: 2,
             decision_id,
             occurred_at: chrono::Utc::now(),
             outcome: AuditDecision::Deny,
@@ -133,7 +226,7 @@ async fn append(
             client: caller.map_or_else(String::new, |a| a.consumer_id.clone()),
             delegation_chain: caller.map_or_else(Vec::new, AuthContext::delegation_chain),
             tool: bounded(&tool),
-            args_sha256: args_sha256(arguments)?,
+            args_sha256: arguments.digest()?,
             policy_version: None,
         };
         journal.append_refusal(record).await

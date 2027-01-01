@@ -48,10 +48,6 @@ pub(super) fn default_ws_proxy_burst() -> usize {
     50
 }
 
-pub(super) fn default_gateway_external_url() -> Option<String> {
-    Some("http://localhost:8080".to_string())
-}
-
 pub(super) fn default_audit_spool_dir() -> PathBuf {
     PathBuf::from("/var/lib/stoa-gateway/audit-spool")
 }
@@ -394,7 +390,7 @@ impl Default for Config {
             keycloak_client_secret: None,
             keycloak_admin_password: None,
             keycloak_internal_url: None,
-            gateway_external_url: default_gateway_external_url(),
+            gateway_external_url: None,
             control_plane_url: None,
             standalone: false,
             contract_require_precondition: true,

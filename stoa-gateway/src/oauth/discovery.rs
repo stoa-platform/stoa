@@ -1,6 +1,6 @@
 //! OAuth Discovery Endpoints
 //!
-//! CAB-1094: Well-known discovery endpoints for OAuth 2.1 / OIDC.
+//! Well-known discovery endpoints for OAuth 2.1 / OIDC.
 //!
 //! - GET /.well-known/oauth-protected-resource (RFC 9728)
 //! - GET /.well-known/oauth-protected-resource/<mcp path> (RFC 9728, one per MCP resource)
@@ -41,33 +41,88 @@ pub const MCP_RESOURCE_PATHS: [&str; 13] = [
     "/mcp/events",
 ];
 
-/// The configured public base URL, exactly as written, or `None` if it cannot
-/// serve as one. Request headers are never consulted: a caller controls them.
-fn public_base(config: &Config) -> Option<&str> {
-    let raw = config.gateway_external_url.as_deref()?;
-    let url = url::Url::parse(raw).ok()?;
-    let valid = (raw.starts_with("https://") || raw.starts_with("http://"))
-        // The value is placed in a quoted header parameter without re-encoding.
-        && raw.bytes().all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.query().is_none()
-        && url.fragment().is_none();
-    valid.then_some(raw)
+/// The configured public base URL, split for RFC 9728 section 3.1: the
+/// well-known suffix goes between the host and the path of the resource.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct PublicBase<'a> {
+    /// The setting, exactly as written.
+    raw: &'a str,
+    /// Scheme and authority, without a trailing slash.
+    origin: &'a str,
+    /// Path prefix without a trailing slash, empty for most deployments.
+    prefix: &'a str,
 }
 
-fn require_public_base(config: &Config) -> Result<&str, StatusCode> {
-    public_base(config).ok_or_else(|| {
-        warn!("Public gateway URL missing or invalid, cannot serve OAuth discovery");
-        StatusCode::SERVICE_UNAVAILABLE
-    })
+impl<'a> PublicBase<'a> {
+    /// `None` if the URL cannot serve as a public base. The text is compared with
+    /// its parsed form: the parser repairs inputs such as `https:///host`, and the
+    /// value published must be the value validated.
+    fn parse(raw: &'a str) -> Option<Self> {
+        let rest = raw
+            .strip_prefix("https://")
+            .or_else(|| raw.strip_prefix("http://"))?;
+        let url = url::Url::parse(raw).ok()?;
+        let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let host = url.host_str()?;
+        let port = authority
+            .get(..host.len())
+            .filter(|written| written.eq_ignore_ascii_case(host))
+            .map(|_| &authority[host.len()..])?;
+        let valid_port = port.is_empty()
+            || port
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        // Also refuses credentials (not part of the host), dot segments and any
+        // character needing encoding, quotes included.
+        let valid = valid_port
+            && (path.is_empty() || path == url.path())
+            && url.query().is_none()
+            && url.fragment().is_none();
+        valid.then(|| Self {
+            raw,
+            origin: &raw[..raw.len() - path.len()],
+            prefix: path.trim_end_matches('/'),
+        })
+    }
+
+    /// Request headers are never consulted: a caller controls them.
+    fn from_config(config: &'a Config) -> Option<Self> {
+        Self::parse(config.gateway_external_url.as_deref()?)
+    }
+
+    fn require(config: &'a Config) -> Result<Self, StatusCode> {
+        Self::from_config(config).ok_or_else(|| {
+            warn!("Public gateway URL missing or invalid, cannot serve OAuth discovery");
+            StatusCode::SERVICE_UNAVAILABLE
+        })
+    }
+
+    /// Absolute URL of a gateway path, which starts with a slash or is empty.
+    fn url(&self, path: &str) -> String {
+        format!("{}{}{path}", self.origin, self.prefix)
+    }
+
+    /// URL of the metadata document of the resource at `url(path)`.
+    fn metadata_url(&self, path: &str) -> String {
+        format!("{}{PROTECTED_RESOURCE}{}{path}", self.origin, self.prefix)
+    }
+
+    /// Identifier of the gateway as a whole. A lone slash after the host is kept
+    /// as configured, it does not change the metadata URL.
+    fn root_resource(&self) -> String {
+        if self.prefix.is_empty() {
+            self.raw.to_owned()
+        } else {
+            self.url("")
+        }
+    }
 }
 
 /// Make relative `resource_metadata` challenge values absolute (RFC 9728 section 5.1).
 ///
-/// Runs once, at the router exit, so every challenge builder is covered. MCP
+/// Runs once, at the router exit, for every challenge built by the gateway. MCP
 /// resources point to their own document, all other paths to the root one.
+/// Challenges without the relative value come from a backend and stay untouched.
 /// Without a valid public base no absolute URL exists and discovery answers 503,
 /// so the challenge is left as built.
 pub async fn absolute_resource_metadata(
@@ -84,14 +139,13 @@ pub async fn absolute_resource_metadata(
     ) {
         return response;
     }
-    let Some(base) = public_base(&config) else {
+    let Some(base) = PublicBase::from_config(&config) else {
         return response;
     };
     let relative = format!(r#"resource_metadata="{PROTECTED_RESOURCE}""#);
     let absolute = format!(
-        r#"resource_metadata="{}{PROTECTED_RESOURCE}{}""#,
-        base.trim_end_matches('/'),
-        resource.unwrap_or_default()
+        r#"resource_metadata="{}""#,
+        base.metadata_url(resource.unwrap_or_default())
     );
     if let axum::http::header::Entry::Occupied(mut entry) =
         response.headers_mut().entry(WWW_AUTHENTICATE)
@@ -116,41 +170,48 @@ pub async fn absolute_resource_metadata(
 pub async fn protected_resource_metadata(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, StatusCode> {
-    let base = require_public_base(&state.config)?;
-    Ok(resource_document(base, base))
+    let base = PublicBase::require(&state.config)?;
+    Ok(resource_document(&base, &base.root_resource()))
 }
 
 /// GET /.well-known/oauth-protected-resource/<mcp path>
 ///
-/// RFC 9728 section 3.1. The raw path is compared, so encoded variants are unknown.
+/// RFC 9728 section 3.1. With a path prefix in the public base URL, the prefix
+/// comes first, and alone it names the root document. The raw path is compared,
+/// so encoded variants are unknown.
 pub async fn mcp_resource_metadata(
     State(state): State<AppState>,
     uri: Uri,
 ) -> Result<Json<Value>, StatusCode> {
+    let base = PublicBase::require(&state.config)?;
     let path = uri
         .path()
         .strip_prefix(PROTECTED_RESOURCE)
-        .filter(|path| MCP_RESOURCE_PATHS.contains(path))
+        .and_then(|path| path.strip_prefix(base.prefix))
         .ok_or(StatusCode::NOT_FOUND)?;
-    let base = require_public_base(&state.config)?;
-    let resource = format!("{}{path}", base.trim_end_matches('/'));
-    Ok(resource_document(base, &resource))
+    if path.is_empty() {
+        return Ok(resource_document(&base, &base.root_resource()));
+    }
+    if !MCP_RESOURCE_PATHS.contains(&path) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(resource_document(&base, &base.url(path)))
 }
 
-fn resource_document(gateway_url: &str, resource: &str) -> Json<Value> {
+fn resource_document(base: &PublicBase, resource: &str) -> Json<Value> {
     // RFC 9728: authorization_servers MUST point to where the client can discover
     // OAuth metadata via /.well-known/oauth-authorization-server.
     // We point to the gateway itself (not Keycloak) because:
     // 1. Gateway serves curated metadata with token_endpoint_auth_methods: ["none"] (public clients)
     // 2. Gateway proxies token/register endpoints (adding PKCE, Trusted Hosts bypass, etc.)
     // 3. Keycloak's metadata doesn't advertise "none" auth method, breaking public MCP clients
-    let gateway_url_trimmed = gateway_url.trim_end_matches('/');
+    let gateway_url = base.url("");
 
-    debug!(resource = %resource, authorization_server = %gateway_url_trimmed, "Serving protected resource metadata");
+    debug!(resource = %resource, authorization_server = %gateway_url, "Serving protected resource metadata");
 
     Json(json!({
         "resource": resource,
-        "authorization_servers": [gateway_url_trimmed],
+        "authorization_servers": [gateway_url],
         "scopes_supported": [
             "openid",
             "profile",
@@ -173,7 +234,7 @@ pub async fn authorization_server_metadata(
 ) -> Result<Json<Value>, StatusCode> {
     let config = &state.config;
 
-    let gateway_url = require_public_base(config)?.trim_end_matches('/');
+    let gateway_url = PublicBase::require(config)?.url("");
 
     let keycloak_url = config.keycloak_url.as_deref().unwrap_or("");
     let realm = config.keycloak_realm.as_deref().unwrap_or("stoa");
@@ -226,7 +287,7 @@ pub async fn openid_configuration(
 ) -> Result<Json<Value>, StatusCode> {
     let config = &state.config;
 
-    let gateway_url = require_public_base(config)?.trim_end_matches('/');
+    let gateway_url = PublicBase::require(config)?.url("");
 
     let keycloak_backend = match config.keycloak_backend_url() {
         Some(url) => url.trim_end_matches('/'),
@@ -312,35 +373,86 @@ mod tests {
     }
 
     #[test]
-    fn regression_public_base_rejects_unusable_urls() {
-        let base = |url: &str| {
-            let config = Config {
-                gateway_external_url: Some(url.into()),
-                ..Config::default()
-            };
-            public_base(&config).map(str::to_owned)
-        };
-        for url in [
-            "https://gw.test",
-            "http://gw.test:8080/",
-            "https://gw.test/api",
+    fn regression_public_base_is_strictly_validated() {
+        for (url, origin, prefix) in [
+            ("https://gw.test", "https://gw.test", ""),
+            ("http://gw.test:8080/", "http://gw.test:8080", ""),
+            ("https://GW.test:443", "https://GW.test:443", ""),
+            ("http://[::1]:8080", "http://[::1]:8080", ""),
+            ("https://gw.test/api", "https://gw.test", "/api"),
+            ("https://gw.test/a/b/", "https://gw.test", "/a/b"),
         ] {
-            assert_eq!(base(url).as_deref(), Some(url));
+            let raw = url;
+            let expected = PublicBase {
+                raw,
+                origin,
+                prefix,
+            };
+            assert_eq!(PublicBase::parse(url), Some(expected), "{url}");
         }
         for url in [
             "",
             "gw.test",
             "/mcp",
             "https:gw.test",
+            "https:/gw.test",
             "ftp://gw.test",
             "https://",
+            "https:///",
+            "https:///gw.test",
+            "https:////gw.test",
+            "https://:443",
+            "https://gw.test:",
+            "https://gw.test:port",
+            "https://gw.test:99999",
             " https://gw.test",
+            "https://gw.test ",
+            "https://gw.te\nst",
+            "https://gw%2etest",
+            "https://gw.test\\api",
             "https://user:pw@gw.test",
+            "https://@gw.test",
             "https://gw.test?a=b",
+            "https://gw.test/?",
+            "https://gw.test/api?a=b",
             "https://gw.test#a",
+            "https://gw.test/#",
             "https://gw.test/\"x",
+            "https://gw.test/a b",
+            "https://gw.test/a/../b",
         ] {
-            assert_eq!(base(url), None, "{url}");
+            assert_eq!(PublicBase::parse(url), None, "{url}");
+        }
+    }
+
+    /// Only 401 and 403 challenges carrying the gateway's own relative value change.
+    #[tokio::test]
+    async fn regression_only_gateway_challenges_are_rewritten() {
+        use tower::ServiceExt;
+        const BUILT: &str = r#"Bearer error="insufficient_scope", resource_metadata="/.well-known/oauth-protected-resource", max_age="60""#;
+        const BACKEND: &str = r#"Bearer realm="backend""#;
+        let absolute = BUILT.replace("=\"/.well", "=\"https://gw.test/.well");
+        for (status, built, expected) in [
+            (StatusCode::UNAUTHORIZED, BUILT, absolute.as_str()),
+            (StatusCode::FORBIDDEN, BUILT, absolute.as_str()),
+            (StatusCode::OK, BUILT, BUILT),
+            (StatusCode::UNAUTHORIZED, BACKEND, BACKEND),
+        ] {
+            let config = Arc::new(Config {
+                gateway_external_url: Some("https://gw.test".into()),
+                ..Config::default()
+            });
+            let response = axum::Router::new()
+                .fallback(move || async move { (status, [(WWW_AUTHENTICATE, built)]) })
+                .layer(axum::middleware::from_fn_with_state(
+                    config,
+                    absolute_resource_metadata,
+                ))
+                .oneshot(Request::new(axum::body::Body::empty()))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), status);
+            assert_eq!(response.headers()[WWW_AUTHENTICATE], expected);
         }
     }
 

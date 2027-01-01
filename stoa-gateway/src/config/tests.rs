@@ -129,12 +129,21 @@ fn test_default_governance_settings() {
 }
 
 #[test]
-fn test_default_gateway_external_url() {
-    let config = Config::default();
-    assert_eq!(
-        config.gateway_external_url,
-        Some("http://localhost:8080".to_string())
-    );
+#[allow(clippy::result_large_err)] // Figment's Jail callback returns figment::Error.
+fn regression_gateway_external_url_has_no_default() {
+    Jail::expect_with(|jail| {
+        jail.clear_env();
+        let config = Config::load().expect("load without a public URL");
+        assert_eq!(config.gateway_external_url, None);
+
+        jail.set_env("STOA_GATEWAY_EXTERNAL_URL", "https://gw.example");
+        let config = Config::load().expect("load env override");
+        assert_eq!(
+            config.gateway_external_url.as_deref(),
+            Some("https://gw.example")
+        );
+        Ok(())
+    });
 }
 
 #[test]

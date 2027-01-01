@@ -82,6 +82,7 @@ impl Fixture {
             audit_spool_dir: spool.path().join("spool"),
             idempotency_store: Some("memory".into()),
             websocket_enabled: true,
+            gateway_external_url: Some("http://localhost:8080".into()),
             ..Config::default()
         };
         change(&mut config);

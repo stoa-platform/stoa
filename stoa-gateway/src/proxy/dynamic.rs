@@ -1522,7 +1522,9 @@ fn bearer_unauthorized(error: &str, message: &str) -> Response {
         })),
     )
         .into_response();
-    let value = format!("Bearer realm=\"stoa\", error=\"{error}\"");
+    let value = format!(
+        r#"Bearer realm="stoa", error="{error}", resource_metadata="/.well-known/oauth-protected-resource""#
+    );
     if let Ok(header) = HeaderValue::from_str(&value) {
         response
             .headers_mut()
@@ -3224,7 +3226,7 @@ mod tests {
         assert_eq!(response.status(), 401);
         assert_eq!(
             www_authenticate(&response),
-            r#"Bearer realm="stoa", error="invalid_token""#
+            r#"Bearer realm="stoa", error="invalid_token", resource_metadata="/.well-known/oauth-protected-resource""#
         );
         let body = axum::body::to_bytes(response.into_body(), 4096)
             .await

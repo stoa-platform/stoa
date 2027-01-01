@@ -175,7 +175,7 @@ async fn test_mcp_rest_tools_invoke_no_validator_unknown() {
 
 #[tokio::test]
 async fn test_oauth_protected_resource_metadata() {
-    let app = TestApp::new();
+    let app = TestApp::with_config(public_url(Some("https://gw.example")));
     let (status, body) = app.get("/.well-known/oauth-protected-resource").await;
     assert_eq!(status, StatusCode::OK);
     let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
@@ -220,41 +220,111 @@ async fn challenge_url(app: &TestApp, method: &str, uri: &str, bearer: Option<&s
     url.split_once('"').unwrap().0.to_owned()
 }
 
+/// Written out on purpose, to catch an omission in the published list.
+const MCP_CALLS: [(&str, &str); 14] = [
+    ("POST", "/mcp"),
+    ("GET", "/mcp/sse"),
+    ("POST", "/mcp/sse"),
+    ("POST", "/mcp/tools/list"),
+    ("POST", "/mcp/tools/call"),
+    ("POST", "/mcp/resources/list"),
+    ("POST", "/mcp/resources/read"),
+    ("POST", "/mcp/resources/templates/list"),
+    ("POST", "/mcp/prompts/list"),
+    ("POST", "/mcp/prompts/get"),
+    ("POST", "/mcp/completion/complete"),
+    ("GET", "/mcp/v1/tools"),
+    ("POST", "/mcp/v1/tools/invoke"),
+    ("GET", "/mcp/events"),
+];
+
+/// Fetch a metadata URL as a client would and check the resource it describes.
+async fn assert_describes(app: &TestApp, url: &str, resource: &str, server: &str) {
+    let (status, body) = app
+        .get(url.strip_prefix("https://gw.example").unwrap())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{url}");
+    let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(document["resource"], resource);
+    assert_eq!(document["authorization_servers"][0], server);
+}
+
 #[tokio::test]
 async fn regression_mcp_resource_metadata_exact_match() {
-    const BASE: &str = "https://gw.example";
+    const HOST: &str = "https://gw.example";
+    let published: std::collections::BTreeSet<_> = MCP_RESOURCE_PATHS.into_iter().collect();
+    assert_eq!(published, MCP_CALLS.into_iter().map(|(_, p)| p).collect());
     // A trailing slash on the setting must not leak into the resource identifiers.
-    let config = public_url(Some("https://gw.example/"));
-    let app = TestApp::with_mcp_auth_config(config).await;
-    let mut calls = vec![("GET", "/mcp/sse")];
-    calls.extend(MCP_RESOURCE_PATHS.map(|path| match path {
-        "/mcp/v1/tools" | "/mcp/events" => ("GET", path),
-        _ => ("POST", path),
-    }));
-    assert_eq!(calls.len(), 14);
-    for (method, path) in calls {
-        for bearer in [None, Some("not-a-jwt")] {
-            for query in ["", "?cursor=secret"] {
-                let uri = format!("{path}{query}");
-                let url = challenge_url(&app, method, &uri, bearer).await;
-                assert_eq!(url, format!("{BASE}{PRM}{path}"));
-                let (status, body) = app.get(url.strip_prefix(BASE).unwrap()).await;
-                assert_eq!(status, StatusCode::OK, "{url}");
-                let document: serde_json::Value = serde_json::from_str(&body).unwrap();
-                assert_eq!(document["resource"], format!("{BASE}{path}"));
-                assert_eq!(document["authorization_servers"][0], BASE);
+    // A path prefix belongs after the well-known suffix (RFC 9728 section 3.1).
+    for (setting, prefix) in [
+        ("https://gw.example/", ""),
+        ("https://gw.example/api", "/api"),
+        ("https://gw.example/team/api/", "/team/api"),
+    ] {
+        let app = TestApp::with_mcp_auth_config(public_url(Some(setting))).await;
+        let server = format!("{HOST}{prefix}");
+        for (method, path) in MCP_CALLS {
+            for bearer in [None, Some("not-a-jwt")] {
+                for query in ["", "?cursor=secret"] {
+                    let uri = format!("{path}{query}");
+                    let url = challenge_url(&app, method, &uri, bearer).await;
+                    assert_eq!(url, format!("{HOST}{PRM}{prefix}{path}"));
+                    assert_describes(&app, &url, &format!("{server}{path}"), &server).await;
+                }
             }
         }
+        let root = if prefix.is_empty() { setting } else { &server };
+        for path in ["/a2a", "/proxy/backend/mcp"] {
+            let url = challenge_url(&app, "POST", path, None).await;
+            assert_eq!(url, format!("{HOST}{PRM}{prefix}"), "{path}");
+            assert_describes(&app, &url, root, &server).await;
+        }
     }
-    for path in ["/a2a", "/proxy/backend/mcp"] {
-        let url = challenge_url(&app, "POST", path, None).await;
-        assert_eq!(url, format!("{BASE}{PRM}"), "{path}");
+}
+
+#[tokio::test]
+async fn regression_path_prefix_is_part_of_the_metadata_path() {
+    let app = TestApp::with_config(public_url(Some("https://gw.example/api")));
+    for path in [
+        "/mcp",
+        "/apimcp",
+        "/api/",
+        "/api/a2a",
+        "/api/api/mcp",
+        "/other/mcp",
+    ] {
+        let (status, _) = app.get(&format!("{PRM}{path}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
+    let root = format!("https://gw.example{PRM}");
+    let base = "https://gw.example/api";
+    assert_describes(&app, &root, base, base).await;
+    let (_, body) = app.get("/.well-known/oauth-authorization-server").await;
+    assert!(body.contains(r#""https://gw.example/api/oauth/token""#));
+}
+
+/// Without a JWT validator, and on dynamic routes, the challenge was a bare `Bearer`.
+#[tokio::test]
+async fn regression_non_mcp_challenges_point_to_the_root_document() {
+    let app = TestApp::with_config(public_url(Some("https://gw.example")));
+    let route = serde_json::from_value(serde_json::json!({
+        "id": "closed", "name": "closed", "tenant_id": "acme",
+        "path_prefix": "/apis/closed", "backend_url": "https://backend.example",
+        "methods": [], "spec_hash": "abc", "activated": true, "require_auth": true
+    }))
+    .unwrap();
+    app.state.route_registry.upsert(route);
+    for path in ["/a2a", "/proxy/backend", "/apis/closed/orders"] {
+        for bearer in [None, Some("not-a-jwt")] {
+            let url = challenge_url(&app, "POST", path, bearer).await;
+            assert_eq!(url, format!("https://gw.example{PRM}"), "{path}");
+        }
     }
 }
 
 #[tokio::test]
 async fn regression_unknown_protected_resources_are_not_found() {
-    let app = TestApp::new();
+    let app = TestApp::with_config(public_url(Some("https://gw.example")));
     for path in [
         "/",
         "/a2a",
@@ -273,7 +343,15 @@ async fn regression_unknown_protected_resources_are_not_found() {
 
 #[tokio::test]
 async fn regression_discovery_requires_a_valid_public_url() {
-    for url in [None, Some(""), Some("gw.example"), Some("ftp://gw.example")] {
+    let default = Config::default().gateway_external_url;
+    for url in [
+        default.as_deref(),
+        Some(""),
+        Some("gw.example"),
+        Some("ftp://gw.example"),
+        Some("https:///gw.example"),
+        Some("https://gw.example?a=b"),
+    ] {
         let app = TestApp::with_config(public_url(url));
         for path in [
             PRM,
@@ -290,7 +368,7 @@ async fn regression_discovery_requires_a_valid_public_url() {
 
 #[tokio::test]
 async fn test_oauth_authorization_server_metadata() {
-    let app = TestApp::new();
+    let app = TestApp::with_config(public_url(Some("https://gw.example")));
     let (status, body) = app.get("/.well-known/oauth-authorization-server").await;
     assert_eq!(status, StatusCode::OK);
     let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
@@ -301,7 +379,7 @@ async fn test_oauth_authorization_server_metadata() {
 #[tokio::test]
 async fn test_openid_configuration_requires_keycloak() {
     // Without Keycloak URL configured, OIDC discovery returns 503
-    let app = TestApp::new();
+    let app = TestApp::with_config(public_url(Some("https://gw.example")));
     let (status, _body) = app.get("/.well-known/openid-configuration").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }

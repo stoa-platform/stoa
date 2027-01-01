@@ -92,6 +92,13 @@ stoaGateway:
     digest: sha256:0ea4741d3b83c4de5f5f221a42969e4afbee17ed1d66d40fb92500d77dce991e
     pullPolicy: IfNotPresent
   replicas: 2
+  # Unset refuses keyed calls. Memory requires one replica without autoscaling.
+  # With networkPolicy.enabled, allow the DB in networkPolicy.gatewayEgress.
+  idempotency:
+    store: ""
+    databaseUrlSecretRef: {} # name and key of an existing Secret
+    caSecretRef: {} # optional name and key for a PEM certificate bundle
+    retentionSecs: 86400 # Integer seconds, 600 to 2592000
   serviceAccount: default
 
   # Control Plane (Python FastAPI backend). The in-cluster Service listens on port 8000.

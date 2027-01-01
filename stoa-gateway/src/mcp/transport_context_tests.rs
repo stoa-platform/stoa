@@ -80,6 +80,7 @@ impl Fixture {
             mcp_server_id: Some("test-server".into()),
             control_plane_url: Some(server.uri()),
             audit_spool_dir: spool.path().join("spool"),
+            idempotency_store: Some("memory".into()),
             websocket_enabled: true,
             ..Config::default()
         };
@@ -4805,6 +4806,249 @@ mod human_approval {
         const KEY: &str = "Idempotency-Key";
         const LIMIT: Duration = Duration::from_secs(5);
 
+        use crate::mcp::idempotency::{Sandbox, Store};
+
+        #[tokio::test]
+        async fn regression_idempotency_unset_or_dead_before_approval() {
+            use crate::control_plane::tool_proxy::tests::{capture_logs, closed_url};
+            let mut f = bound(true, 0, json!({})).await;
+            let rpc = rpc_call("echo_tool");
+            let mut config = Config::default();
+            for reason in ["idempotency_not_configured", "idempotency_unavailable"] {
+                let ((), logs) = capture_logs(async {
+                    f.state.idempotency = Arc::new(Store::new(&config).unwrap());
+                    let (session, mut stream) =
+                        open_stream(&crate::build_router(f.state.clone()), &f.token(json!({})))
+                            .await;
+                    let key = "test-key-not-for-logs";
+                    for (uri, body) in [
+                        (REST, rpc.clone()),
+                        (
+                            "/mcp/v1/tools/invoke",
+                            json!({"tool":"echo_tool","arguments":rpc["params"]["arguments"]}),
+                        ),
+                    ] {
+                        assert_eq!(call(&f, uri, key, &body, &session).await.0, 503);
+                    }
+                    let (status, body) = call(&f, "/mcp", key, &rpc, &session).await;
+                    assert_eq!(status, 503);
+                    assert_eq!(body["error"]["code"], -32054, "{body}");
+                    assert_eq!(body["error"]["data"]["httpStatus"], 503);
+                    assert_eq!(body["error"]["data"]["reason"], reason);
+                    let batch = json!([rpc, rpc]);
+                    let (status, body) = call(&f, "/mcp", key, &batch, &session).await;
+                    assert_eq!(status, 200);
+                    assert_eq!(body[0]["error"]["code"], -32054);
+                    let req = request(&f, "/mcp", json!({}))
+                        .header(KEY, key)
+                        .header("Accept", "text/event-stream");
+                    let (status, _, body) = send_raw(&f, req, &rpc).await;
+                    assert_eq!(status, 503);
+                    assert_eq!(body["error"]["code"], -32054);
+                    assert!(timeout(Duration::from_millis(60), next_prompt(&mut stream))
+                        .await
+                        .is_err());
+                })
+                .await;
+                assert!(!logs.contains("test-key-not-for-logs"));
+                assert!(!logs.contains("sentinel"));
+                assert!(logs.lines().any(|line| {
+                    line.contains("Executing MCP tool")
+                        && line.contains(r#"user_id="test-user""#)
+                        && line.contains(r#"user=Some("test-user")"#)
+                }));
+                assert!(logs
+                    .lines()
+                    .any(|line| line.contains("Refusing keyed MCP tool call")
+                        && line.contains(reason)
+                        && line.contains("tenant_id=tenant-a")));
+                config.idempotency_store = Some("postgres".into());
+                config.idempotency_database_url =
+                    Some(format!("postgres://test:sentinel@{}/db", &closed_url()[7..]).into());
+            }
+            let mut unkeyed = numbered(1).await;
+            unkeyed.state.idempotency = f.state.idempotency.clone();
+            assert_eq!(
+                send_raw(&unkeyed, request(&unkeyed, REST, json!({})), &rpc["params"])
+                    .await
+                    .0,
+                200
+            );
+        }
+
+        async fn wait_for_waiter(f: &Fixture) {
+            timeout(LIMIT, async {
+                while f.state.idempotency.waiters() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+
+        #[tokio::test]
+        #[ignore = "requires STOA_TEST_IDEMPOTENCY_DATABASE_URL"]
+        async fn regression_postgres_disconnect_waiter_and_owner() {
+            let sandbox = Sandbox::new().await;
+            let mut f = shared_tool_fixture().await;
+            f.state.idempotency = sandbox.replica();
+            let (listener, socket, owner) = blocked(&f, "echo_tool").await;
+            let rpc = rpc_call("echo_tool");
+            let waiter = tokio::spawn(call(&f, REST, "a", &rpc, ""));
+            wait_for_waiter(&f).await;
+            waiter.abort();
+            assert!(waiter.await.unwrap_err().is_cancelled());
+            let count = f.state.idempotency.waiters();
+            owner.abort();
+            assert!(owner.await.unwrap_err().is_cancelled());
+            finish(socket, 200).await;
+            assert_eq!(
+                call(&f, REST, "a", &rpc, "").await.1["content"][0]["text"],
+                "1"
+            );
+            assert!(listener.accept().now_or_never().is_none());
+            sandbox.cleanup().await;
+            assert_eq!(count, 0);
+        }
+
+        #[tokio::test]
+        #[ignore = "requires STOA_TEST_IDEMPOTENCY_DATABASE_URL"]
+        async fn regression_postgres_disconnected_owner_during_approval() {
+            let sandbox = Sandbox::new().await;
+            let mut f = bound(true, 1, json!({})).await;
+            f.state.idempotency = sandbox.replica();
+            let (session, mut stream) =
+                open_stream(&crate::build_router(f.state.clone()), &f.token(json!({}))).await;
+            let rpc = rpc_call("echo_tool");
+            let owner = tokio::spawn(call(&f, REST, "a", &rpc, &session));
+            let prompt = next_prompt(&mut stream).await;
+            owner.abort();
+            assert!(owner.await.unwrap_err().is_cancelled());
+            assert_eq!(answer(&f, &session, &prompt, true).await, 202);
+            assert_eq!(call(&f, REST, "a", &rpc, "").await.0, 200);
+            sandbox.wait_until_only_completed().await;
+            // A corrupted response must be logged and refused, never executed again.
+            sandbox
+                .sql(r#"UPDATE stoa_mcp_calls_v1 SET result='[429,{"content":[]}]'::bytea"#)
+                .await;
+            let ((status, body), logs) = crate::control_plane::tool_proxy::tests::capture_logs(
+                call(&f, "/mcp", "a", &rpc, ""),
+            )
+            .await;
+            assert_eq!(status, 503);
+            assert_eq!(body["error"]["code"], -32054);
+            assert_eq!(body["error"]["data"]["reason"], "idempotency_unavailable");
+            assert!(logs.contains("Refusing keyed MCP tool call"));
+            sandbox.cleanup().await;
+        }
+
+        #[tokio::test]
+        #[ignore = "requires STOA_TEST_IDEMPOTENCY_DATABASE_URL"]
+        async fn regression_postgres_two_gateways_and_restart() {
+            let sandbox = Sandbox::new().await;
+            let mut first = shared_tool_fixture().await;
+            let mut second = shared_tool_fixture().await;
+            first.state.idempotency = sandbox.replica();
+            second.state.idempotency = sandbox.replica();
+            let (listener, socket, owner) = blocked(&first, "echo_tool").await;
+            post_tool(
+                &second,
+                "echo_tool",
+                format!("http://{}", listener.local_addr().unwrap()),
+            );
+            let rpc = rpc_call("echo_tool");
+            let replay = tokio::spawn(call(&second, REST, "a", &rpc, ""));
+            wait_for_waiter(&second).await;
+            let mut changed = rpc.clone();
+            changed["params"]["arguments"] = json!({"different":true});
+            assert_eq!(call(&second, REST, "a", &changed, "").await.0, 409);
+            finish(socket, 200).await;
+            let result = owner.await.unwrap();
+            assert_eq!(result.0, 200);
+            assert_eq!(result.1["content"], replay.await.unwrap().1["content"]);
+            first.state.idempotency = sandbox.replica();
+            assert_eq!(
+                call(&first, REST, "a", &rpc, "").await.1["content"],
+                result.1["content"]
+            );
+            assert_eq!(call(&second, REST, "a", &changed, "").await.0, 409);
+            assert!(listener.accept().now_or_never().is_none());
+            sandbox.cleanup().await;
+        }
+
+        #[tokio::test]
+        #[ignore = "requires STOA_TEST_IDEMPOTENCY_DATABASE_URL"]
+        async fn regression_postgres_approval_renewal_release_and_dispatch_failure() {
+            let sandbox = Sandbox::new().await;
+            let mut f = bound(true, 1, json!({})).await;
+            f.state.idempotency = sandbox.replica();
+            approve(&f, "a", false).await;
+            sandbox.wait_until_empty().await;
+            let (session, mut stream) =
+                open_stream(&crate::build_router(f.state.clone()), &f.token(json!({}))).await;
+            let rpc = rpc_call("echo_tool");
+            let owner = tokio::spawn(call(&f, REST, "a", &rpc, &session));
+            let prompt = next_prompt(&mut stream).await;
+            // Longer than lease + retention. Dispatch must still be possible.
+            tokio::time::sleep(Duration::from_millis(2150)).await;
+            assert_eq!(answer(&f, &session, &prompt, true).await, 202);
+            assert_eq!(owner.await.unwrap().0, 200);
+            let owner = tokio::spawn(call(&f, "/mcp", "b", &rpc, &session));
+            let prompt = next_prompt(&mut stream).await;
+            sandbox
+                .sql("ALTER TABLE stoa_mcp_calls_v1 ADD CHECK (state <> 'dispatched')")
+                .await;
+            assert_eq!(answer(&f, &session, &prompt, true).await, 202);
+            let (status, body) = owner.await.unwrap();
+            sandbox.wait_until_only_completed().await;
+            let records = journal_records(f.state.config.decisions_dir.as_deref().unwrap());
+            let refusal = records
+                .iter()
+                .find(|r| r["reason"] == "idempotency_unavailable")
+                .expect("dispatch denial");
+            assert_eq!(refusal["outcome"], "deny");
+            assert_eq!(
+                body["error"]["data"]["result"]["_meta"]["decision_id"],
+                refusal["decision_id"]
+            );
+            assert_eq!(status, 503);
+            assert_eq!(body["error"]["code"], -32054, "{body}");
+            assert_eq!(body["error"]["data"]["reason"], "idempotency_unavailable");
+            sandbox.cleanup().await;
+        }
+
+        #[tokio::test]
+        #[ignore = "requires STOA_TEST_IDEMPOTENCY_DATABASE_URL"]
+        async fn regression_postgres_failure_waiting_and_saving() {
+            let sandbox = Sandbox::new().await;
+            let mut f = shared_tool_fixture().await;
+            f.state.idempotency = sandbox.replica();
+            let (listener, socket, owner) = blocked(&f, "echo_tool").await;
+            let rpc = rpc_call("echo_tool");
+            let waiter = tokio::spawn(call(&f, REST, "a", &rpc, ""));
+            wait_for_waiter(&f).await;
+            sandbox
+                .sql("ALTER TABLE stoa_mcp_calls_v1 RENAME TO offline")
+                .await;
+            assert_eq!(waiter.await.unwrap().0, 503);
+            finish(socket, 200).await;
+            let (status, result) = owner.await.unwrap();
+            assert_eq!(status, 200);
+            assert_eq!(result["content"][0]["text"], "1");
+            sandbox
+                .sql("ALTER TABLE offline RENAME TO stoa_mcp_calls_v1")
+                .await;
+            let (status, body) = call(&f, "/mcp", "a", &rpc, "").await;
+            assert_eq!(status, 200);
+            assert_eq!(body["error"]["code"], -32009);
+            assert_eq!(
+                body["error"]["data"]["reason"], "idempotency_outcome_unknown",
+                "{body}"
+            );
+            assert!(listener.accept().now_or_never().is_none());
+            sandbox.cleanup().await;
+        }
+
         fn request(f: &Fixture, uri: &str, claims: Value) -> axum::http::request::Builder {
             Request::post(uri)
                 .header("Content-Type", "application/json")
@@ -4958,7 +5202,7 @@ mod human_approval {
         }
 
         #[tokio::test]
-        async fn batch_and_v1_share_completed_errors() {
+        async fn regression_batch_and_v1_share_completed_errors() {
             let f = Fixture::new(|_| {}).await;
             register_native_tools(&f.state);
             let name = "stoa_api_spec";
@@ -4975,7 +5219,13 @@ mod human_approval {
             assert_eq!(replay["isError"], true);
             rpc["params"]["arguments"] = json!({});
             let batch = json!([rpc, rpc_call("echo_tool")]);
-            let (_, body) = call(&f, "/mcp", "a", &batch, "").await;
+            let (status, body) = call(&f, "/mcp", "a", &batch, "").await;
+            assert_eq!(status, 200);
+            assert_eq!(body[0]["error"]["code"], -32009);
+            assert_eq!(
+                body[0]["error"]["data"]["reason"],
+                "idempotency_key_conflict"
+            );
             assert_eq!(body[0]["error"]["data"]["httpStatus"], 409, "{body}");
             assert!(body[1]["result"].is_object(), "{body}");
         }
@@ -5097,7 +5347,10 @@ mod human_approval {
                     let (code, body) = call(&f, REST, "a", &rpc, "").await;
                     assert_eq!(code, 409);
                     assert_eq!(body["content"][0]["text"], message);
-                    let (_, body) = call(&f, "/mcp", "a", &rpc, "").await;
+                    let (status, body) = call(&f, "/mcp", "a", &rpc, "").await;
+                    assert_eq!(status, 200);
+                    assert_eq!(body["error"]["code"], -32009);
+                    assert_eq!(body["error"]["data"]["reason"], "idempotency_key_conflict");
                     let data = &body["error"]["data"];
                     assert_eq!(data["httpStatus"], 409, "{body}");
                     assert_eq!(data["result"]["content"][0]["text"], message);

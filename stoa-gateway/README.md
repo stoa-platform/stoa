@@ -233,6 +233,12 @@ limit is enabled. With both limits disabled, the gauge stays at zero even while
 the gateway serves traffic. `stoa_bulkhead_rejections_total` counts refusals by
 scope (api or consumer).
 
+### MCP tool call idempotency
+
+**Breaking change.** Requests with `Idempotency-Key` return 503 unless
+`STOA_IDEMPOTENCY_STORE` is set. Use PostgreSQL across replicas. See
+[configuration, migration and retry behavior](docs/mcp-idempotency.md).
+
 ### Rate limits and quotas on MCP tool calls
 
 Two independent limits apply to tool calls:

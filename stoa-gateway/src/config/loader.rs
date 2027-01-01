@@ -111,6 +111,8 @@ impl Config {
 /// instead of silently proceeding with an inconsistent configuration.
 #[derive(Debug, Error)]
 pub enum ConfigError {
+    #[error("invalid idempotency configuration: {0}")]
+    Idempotency(&'static str),
     #[error("invalid subscription snapshot configuration: {0}")]
     Snapshot(&'static str),
     /// Figment failed to load/parse the config (YAML syntax, type mismatch, etc.).
@@ -227,6 +229,18 @@ pub enum ConfigError {
          STOA_KEYCLOAK_CLIENT_ASSERTION_AUDIENCE to use the token endpoint URL)"
     )]
     BlankClientAssertionAudience,
+}
+
+fn load_error(error: figment::Error) -> ConfigError {
+    if error.clone().into_iter().any(|e| {
+        e.path
+            .iter()
+            .any(|field| field == "idempotency_database_url")
+    }) {
+        ConfigError::Idempotency("expected a PostgreSQL URL")
+    } else {
+        ConfigError::Load(error)
+    }
 }
 
 fn non_empty_trimmed(value: &Option<String>) -> Option<&str> {
@@ -366,7 +380,7 @@ impl Config {
             "GIT_PROVIDER",
         ]));
 
-        let mut config: Config = figment.extract()?;
+        let mut config: Config = figment.extract().map_err(load_error)?;
         config.mcp_server_id =
             non_empty_trimmed(&config.mcp_server_id).map(normalize_mcp_server_id);
         for id in config.mcp_tool_server_ids.values_mut() {
@@ -416,6 +430,7 @@ impl Config {
     /// plane URL) so the gateway can still boot in dev environments.
     #[allow(clippy::result_large_err)]
     pub fn validate(&self) -> Result<(), ConfigError> {
+        crate::mcp::idempotency::validate(self).map_err(ConfigError::Idempotency)?;
         self.snapshot_settings().map_err(ConfigError::Snapshot)?;
         // --- Hard invariants (refuse boot) ---
 
@@ -608,6 +623,15 @@ impl Config {
 mod tests {
     use super::{Config, ConfigError};
     use serde_json::json;
+
+    #[test]
+    fn regression_idempotency_redacts_chained_load_error() {
+        let secret = figment::Error::from("sentinel").with_path("idempotency_database_url");
+        let other = figment::Error::from("invalid port").with_path("port");
+        let error = super::load_error(secret.chain(other));
+        assert!(!format!("{error} {error:?}").contains("sentinel"));
+        assert!(matches!(error, ConfigError::Idempotency(_)));
+    }
 
     /// Regression test for PR #1814: OAuth proxy endpoints must use
     /// keycloak_internal_url when available, to bypass hairpin NAT on OVH MKS.

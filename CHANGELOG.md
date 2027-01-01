@@ -16,6 +16,7 @@ changes are covered by the version sections below and by the per-component
 
 ### Changed
 
+- **Breaking** — [MCP tool calls with `Idempotency-Key`](stoa-gateway/docs/mcp-idempotency.md) require an explicit store. PostgreSQL shares reservations across replicas. Single `POST /mcp` calls keep HTTP 200 for conflicts (`-32009`) and return HTTP 503 with JSON-RPC for store failures (`-32054`). Batches stay HTTP 200. PostgreSQL setup includes transactional tenant counters and reserved connection capacity for active calls.
 - The Keycloak pages follow the STOA brand: its logo, its emerald and violet colours, and a light and a dark mode that follow the browser. This covers every login page, such as password reset, one-time codes, registration, errors and profile updates, and the account console.
 - Rework the README first screen: the existing logo, a one-line pitch aligned with the repository description (access control, credential brokering, audit logging), and plainer wording. The local starting point remains the local demo runbook.
 - Publish when a maintainer can delegate a merge to AI agents, and what a

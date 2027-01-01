@@ -72,7 +72,8 @@ pub use llm::{
 pub use mtls::{mtls_config, mtls_stats};
 pub use policies::{delete_policy, list_policies, upsert_policy};
 pub use quotas::{get_consumer_quota, list_quotas, reset_consumer_quota};
-pub use reload::{reload_routes_from_cp, routes_reload};
+pub(crate) use reload::watch_routes;
+pub use reload::{reload_routes_for, reload_routes_from_cp, routes_reload};
 pub(crate) use router::build_admin_router;
 pub use sessions::{session_stats, SessionStatsResponse};
 pub use skills::{

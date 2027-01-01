@@ -163,15 +163,14 @@ async def list_gateway_routes(
     # to its local gateway — causing cross-gateway pollution (CAB-1938).
     statuses = [DeploymentSyncStatus.SYNCED, DeploymentSyncStatus.PENDING]
 
-    if gateway_name:
+    if gateway_name is not None:
         gw_repo = GatewayInstanceRepository(db)
         gateway = await gw_repo.get_by_name(gateway_name)
         if not gateway:
             gateway = await gw_repo.get_self_registered_by_hostname(gateway_name)
-        if gateway:
-            deployments = await deploy_repo.list_by_statuses_and_gateway(statuses, gateway.id)
-        else:
-            deployments = []
+        if not gateway:
+            raise HTTPException(status_code=404, detail="Gateway instance not found")
+        deployments = await deploy_repo.list_by_statuses_and_gateway(statuses, gateway.id)
     else:
         deployments = await deploy_repo.list_by_statuses(statuses)
 

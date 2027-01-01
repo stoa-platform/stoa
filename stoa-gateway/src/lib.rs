@@ -1185,6 +1185,7 @@ async fn prometheus_metrics(axum::extract::State(state): axum::extract::State<Ap
     state.circuit_breakers.sync_all();
     let encoder = prometheus::TextEncoder::new();
     let mut metric_families = prometheus::gather();
+    metric_families.extend(metrics::collect_route_reload_age(&state));
     if let Some(sync) = &state.subscription_sync {
         metric_families.extend(sync.metrics.collect(sync.registry.observation()));
     }

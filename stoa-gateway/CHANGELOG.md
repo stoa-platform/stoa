@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.10.0](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.72...stoa-gateway-v0.10.0) (2027-01-01)
+
+
+### ⚠ BREAKING CHANGES
+
+* **gateway:** on step-up protected tools, a non-string acr now returns 401 insufficient_user_authentication instead of invalid_token, and the attempt counts toward quotas, rate limits and budgets. Identity providers must emit acr as a string, otherwise clients may loop on reauthentication.
+* **gateway:** calls with an Idempotency-Key header return 503 until STOA_IDEMPOTENCY_STORE is set to postgres or memory. The JSON-RPC code of an idempotency conflict changes from -32603 to -32009. Keyed calls on the PostgreSQL store have a 300-second execution deadline.
+
+### Features
+
+* **gateway:** enforce atomic idempotency for MCP tool calls ([521567c](https://github.com/stoa-platform/stoa/commit/521567cc06c0ae71bd84fe5098c562010d7dc2b9))
+* **gateway:** enforce atomic idempotency for MCP tool calls ([4a584d5](https://github.com/stoa-platform/stoa/commit/4a584d542a5d737d2eb18760e51b500eb9fd2619))
+* **gateway:** enforce RFC 9396 authorization_details on MCP tools ([2aa1cb1](https://github.com/stoa-platform/stoa/commit/2aa1cb1cddfbfacb991966170a18f950822ed933))
+* **gateway:** enforce RFC 9396 authorization_details on MCP tools ([fab673c](https://github.com/stoa-platform/stoa/commit/fab673cf71cd5214320c1c41cd1bf6bdd29f2f3b))
+* **gateway:** enforce RFC 9470 step-up auth on MCP tools ([515fdee](https://github.com/stoa-platform/stoa/commit/515fdee8c070f6c2d376b4016b5e973bacddfe01))
+* **gateway:** enforce RFC 9470 step-up auth on MCP tools ([5a8560b](https://github.com/stoa-platform/stoa/commit/5a8560bb73644c107aed9b495b60a4efaef28f32))
+* **gateway:** share MCP idempotency keys across replicas ([48190cf](https://github.com/stoa-platform/stoa/commit/48190cf5a0725ef7684a762cced39547ed65bc07))
+* **gateway:** share MCP idempotency keys across replicas ([ce3e627](https://github.com/stoa-platform/stoa/commit/ce3e6276ba403f3553a579bd058c5b8d1c66bbeb))
+
+
+### Bug Fixes
+
+* **gateway:** challenge numeric acr on step-up protected MCP tools ([9d17d99](https://github.com/stoa-platform/stoa/commit/9d17d99ffa576c3f77b1caa871d9c1d970b622ec))
+* **gateway:** challenge numeric acr on step-up protected MCP tools ([1ef5c2d](https://github.com/stoa-platform/stoa/commit/1ef5c2dec735dea20f2bfb3307efcd528d52b509))
+
 ## [0.9.72](https://github.com/stoa-platform/stoa/compare/stoa-gateway-v0.9.71...stoa-gateway-v0.9.72) (2026-12-31)
 
 

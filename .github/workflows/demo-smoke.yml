@@ -286,6 +286,9 @@ jobs:
           demo_password=$(awk -F '\t' '$1=="demo-admin"{print $2; exit}' demo-users.txt)
           [[ -n $demo_password ]]
           mask "$demo_password"
+          if [[ ${STOA_CONSOLE_AUDIT:-0} == 1 ]]; then
+            mv demo-users.txt "$RUNNER_TEMP/console-users"
+          fi
           ok=0
           for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
             code=$(curl -sS -o /tmp/kc-admin.json -w '%{http_code}' -X POST \

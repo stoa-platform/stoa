@@ -10,6 +10,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      audit_recipient:
+        description: Optional age public recipient to run the isolated Console audit
+        required: false
+        type: string
+        default: ''
   workflow_call:
     inputs:
       revision:
@@ -143,6 +149,20 @@ jobs:
                       if service.get("image", "").startswith("ghcr.io/stoa-platform/")}
           if rendered != candidates:
               raise SystemExit("Rendered demo images do not match the candidate manifest")
+
+      - name: Prepare isolated Console audit
+        if: github.event_name == 'workflow_dispatch' && inputs.audit_recipient != ''
+        working-directory: e2e
+        env:
+          AUDIT_RECIPIENT: ${{ inputs.audit_recipient }}
+        run: |
+          set -euo pipefail
+          [[ $AUDIT_RECIPIENT =~ ^age1[a-z0-9]{58}$ ]]
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/playwright install chromium --only-shell
+          echo "STOA_CONSOLE_AUDIT=1" >> "$GITHUB_ENV"
 
       - name: Start published demo images
         shell: bash
@@ -500,6 +520,32 @@ jobs:
           run_smoke MCP AT-MCP
           unset mcp_token
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify live Console traces and empty route in Chromium
+        if: env.STOA_CONSOLE_AUDIT == '1'
+        timeout-minutes: 5
+        run: bash e2e/scripts/console-live-audit.sh
+
+      - name: Encrypt private Console evidence
+        if: always() && env.STOA_CONSOLE_AUDIT == '1'
+        env:
+          AUDIT_RECIPIENT: ${{ inputs.audit_recipient }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p "$RUNNER_TEMP/console-audit" "$HOME/audit"
+          echo "$GITHUB_SHA" > "$RUNNER_TEMP/console-audit/revision"
+          tar czf - -C "$RUNNER_TEMP" console-audit -C "$HOME" audit |
+            age -r "$AUDIT_RECIPIENT" -o "$RUNNER_TEMP/console-audit.age"
+
+      - name: Save encrypted Console evidence
+        if: always() && env.STOA_CONSOLE_AUDIT == '1'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: console-audit-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/console-audit.age
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Dump demo stack logs
         if: failure()

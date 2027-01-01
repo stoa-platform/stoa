@@ -44,13 +44,13 @@ function getAuthType(item: MarketplaceItem): string | null {
 function AuthIcon({ authType }: { authType: string }) {
   switch (authType) {
     case 'OAuth2':
-      return <Lock className="h-3 w-3" />;
+      return <Lock aria-hidden="true" className="h-3 w-3" />;
     case 'mTLS':
-      return <Shield className="h-3 w-3" />;
+      return <Shield aria-hidden="true" className="h-3 w-3" />;
     case 'API Key':
-      return <Key className="h-3 w-3" />;
+      return <Key aria-hidden="true" className="h-3 w-3" />;
     default:
-      return <Globe className="h-3 w-3" />;
+      return <Globe aria-hidden="true" className="h-3 w-3" />;
   }
 }
 
@@ -79,7 +79,7 @@ export function MarketplaceCard({ item }: MarketplaceCardProps) {
                 : 'bg-violet-50 text-violet-600 dark:bg-violet-900/30 dark:text-violet-400'
             }`}
           >
-            <Icon className="h-4 w-4" />
+            <Icon aria-hidden="true" className="h-4 w-4" />
           </div>
           <span className="text-xs font-medium text-neutral-500 uppercase tracking-wider">
             {typeLabel}
@@ -112,14 +112,14 @@ export function MarketplaceCard({ item }: MarketplaceCardProps) {
         {/* Endpoint count for APIs */}
         {item.type === 'api' && endpointCount > 0 && (
           <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-400">
-            <Plug className="h-3 w-3" />
+            <Plug aria-hidden="true" className="h-3 w-3" />
             {endpointCount} endpoint{endpointCount !== 1 ? 's' : ''}
           </span>
         )}
         {/* Tool count for MCP servers */}
         {item.type === 'mcp-server' && toolCount > 0 && (
           <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-400">
-            <Wrench className="h-3 w-3" />
+            <Wrench aria-hidden="true" className="h-3 w-3" />
             {toolCount} tool{toolCount !== 1 ? 's' : ''}
           </span>
         )}
@@ -146,7 +146,10 @@ export function MarketplaceCard({ item }: MarketplaceCardProps) {
             <span className="text-xs text-neutral-500 dark:text-neutral-500">v{item.version}</span>
           )}
         </div>
-        <ArrowRight className="h-4 w-4 text-muted group-hover:text-emerald-600 transition-colors dark:group-hover:text-emerald-400" />
+        <ArrowRight
+          aria-hidden="true"
+          className="h-4 w-4 text-muted group-hover:text-emerald-600 transition-colors dark:group-hover:text-emerald-400"
+        />
       </div>
 
       {item.tags.length > 0 && (

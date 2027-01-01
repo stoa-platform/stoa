@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.20.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.19.3...control-plane-ui-v1.20.0) (2027-01-01)
+
+
+### Features
+
+* **console:** show optional Envoy targets and confirmed xDS state ([3ce01bb](https://github.com/stoa-platform/stoa/commit/3ce01bb8d421cd12890e1923588c082f1ea48e0f))
+* **console:** support optional Envoy targets and confirmed xDS state (CAB-3307) ([96c771d](https://github.com/stoa-platform/stoa/commit/96c771d3f6234bf78ac9bd0f76bf8c01647724e6))
+
 ## [1.19.3](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.19.2...control-plane-ui-v1.19.3) (2026-12-31)
 
 

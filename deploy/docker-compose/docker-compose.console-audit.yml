@@ -9,8 +9,14 @@ services:
       - /bin/sh
       - -ec
       - |
+        test -s /audit-ui/index.html
         cp -R /audit-ui/. /usr/share/nginx/html/
         exec /docker-entrypoint.sh nginx -g 'daemon off;'
+  # Initialize only the disposable database with the matching ORM schema.
+  db-migrate:
+    volumes:
+      - ../../control-plane-api/src:/app/src:ro
+      - ../../control-plane-api/alembic:/app/alembic:ro
   control-plane-api:
     volumes:
       - ../../control-plane-api/src:/app/src:ro

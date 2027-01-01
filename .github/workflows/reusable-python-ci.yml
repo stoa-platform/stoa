@@ -38,7 +38,7 @@ on:
         type: boolean
         default: false
       test-shards:
-        description: 'Number of test shards (1 or 2); combined coverage remains mandatory'
+        description: 'Number of test shards (1, 2 or 4); combined coverage remains mandatory'
         required: false
         type: number
         default: 1
@@ -56,14 +56,44 @@ permissions:
   contents: read
 
 jobs:
+  lint:
+    name: Lint and type check (${{ inputs.component }})
+    if: inputs.test-shards > 1
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - &setup-python
+        name: Setup Python environment
+        uses: ./.github/actions/setup-python-env
+        with:
+          python-version: ${{ inputs.python-version }}
+          working-directory: ${{ inputs.component }}
+          install-command: ${{ inputs.install-command }}
+
+      - name: Run linter (ruff)
+        working-directory: ${{ inputs.component }}
+        run: &ruff |
+          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/ruff.txt"
+          ruff check src/
+
+      - name: Run type checker (mypy)
+        working-directory: ${{ inputs.component }}
+        continue-on-error: ${{ !inputs.mypy-enforce }}
+        run: &mypy |
+          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/mypy.txt"
+          mypy src/ --ignore-missing-imports
+
   test:
-    name: Lint and Test (${{ inputs.component }})${{ inputs.test-shards == 2 && format(' ({0}/2)', matrix.shard) || '' }}
+    name: Lint and Test (${{ inputs.component }})${{ inputs.test-shards > 1 && format(' ({0}/{1})', matrix.shard, inputs.test-shards) || '' }}
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 20  # A4: default cap is 360 min
     strategy:
       fail-fast: false
       matrix:
-        shard: ${{ fromJSON(inputs.test-shards == 2 && '[1,2]' || '[1]') }}
+        shard: ${{ fromJSON(inputs.test-shards == 4 && '[1,2,3,4]' || inputs.test-shards == 2 && '[1,2]' || '[1]') }}
     outputs:
       result: ${{ steps.set-result.outputs.result }}
     permissions:
@@ -76,49 +106,43 @@ jobs:
       - name: Validate shard count
         env:
           TEST_SHARDS: ${{ inputs.test-shards }}
-        run: case "$TEST_SHARDS" in 1|2) ;; *) exit 1 ;; esac
+        run: case "$TEST_SHARDS" in 1|2|4) ;; *) exit 1 ;; esac
 
-      - name: Setup Python environment
-        uses: ./.github/actions/setup-python-env
-        with:
-          python-version: ${{ inputs.python-version }}
-          working-directory: ${{ inputs.component }}
-          install-command: ${{ inputs.install-command }}
+      - *setup-python
 
+      # Single-shard callers keep their original one-job pipeline.
       - name: Run linter (ruff)
+        if: inputs.test-shards == 1
         working-directory: ${{ inputs.component }}
-        run: |
-          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/ruff.txt"
-          ruff check src/
+        run: *ruff
 
       - name: Run type checker (mypy)
+        if: inputs.test-shards == 1
         working-directory: ${{ inputs.component }}
         continue-on-error: ${{ !inputs.mypy-enforce }}
-        run: |
-          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/mypy.txt"
-          mypy src/ --ignore-missing-imports
+        run: *mypy
 
       - name: Run tests
         working-directory: ${{ inputs.component }}
         run: |
-          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/${{ inputs.test-shards == 2 && 'python-shards' || 'python-tests' }}.txt"
+          pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/${{ inputs.test-shards > 1 && 'python-shards' || 'python-tests' }}.txt"
           pytest tests/ -v --tb=short \
             ${{ inputs.parallel-tests && '-n auto --dist loadgroup' || '' }} \
-            ${{ inputs.test-shards == 2 && format('--splits 2 --group {0} --splitting-algorithm least_duration', matrix.shard) || '' }} \
+            ${{ inputs.test-shards > 1 && format('--splits {0} --group {1} --splitting-algorithm least_duration', inputs.test-shards, matrix.shard) || '' }} \
             ${{ inputs.test-markers != '' && format('-m "{0}"', inputs.test-markers) || '' }} \
             --cov=src \
             --cov-report=xml:coverage.xml \
-            --cov-fail-under=${{ inputs.test-shards == 2 && '0' || inputs.coverage-threshold }} \
+            --cov-fail-under=${{ inputs.test-shards > 1 && '0' || inputs.coverage-threshold }} \
             --junitxml=test-results.xml
 
       # Each shard covers only part of the suite; the combined job enforces the threshold.
       - name: Prepare coverage shard
-        if: always() && inputs.test-shards == 2
+        if: always() && inputs.test-shards > 1
         working-directory: ${{ inputs.component }}
         run: cp .coverage .coverage.shard-${{ matrix.shard }}
 
       - name: Upload coverage shard
-        if: always() && inputs.test-shards == 2
+        if: always() && inputs.test-shards > 1
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ inputs.component }}-${{ matrix.shard }}
@@ -131,7 +155,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: test-results-${{ inputs.component }}${{ inputs.test-shards == 2 && format('-{0}', matrix.shard) || '' }}
+          name: test-results-${{ inputs.component }}${{ inputs.test-shards > 1 && format('-{0}', matrix.shard) || '' }}
           path: |
             ${{ inputs.component }}/test-results.xml
             ${{ inputs.component }}/coverage.xml
@@ -141,16 +165,18 @@ jobs:
         uses: dorny/test-reporter@29672c52a8220c09bd9f79b5b6cf6315f1763996 # v1
         if: always()
         with:
-          name: "${{ inputs.component }} Tests${{ inputs.test-shards == 2 && format(' ({0}/2)', matrix.shard) || '' }}"
+          name: "${{ inputs.component }} Tests${{ inputs.test-shards > 1 && format(' ({0}/{1})', matrix.shard, inputs.test-shards) || '' }}"
           path: '${{ inputs.component }}/test-results.xml'
           reporter: java-junit
+          # Keep the full JUnit artifact without printing thousands of passing cases.
+          list-tests: ${{ inputs.test-shards > 1 && 'failed' || 'all' }}
           fail-on-error: false
 
       - name: Job Summary
         if: always()
         run: |
-          echo "## ${{ inputs.component }} CI Results" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "## ${{ inputs.component }} CI Results" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
           if [ -f "${{ inputs.component }}/test-results.xml" ]; then
             python3 -c "
           import xml.etree.ElementTree as ET
@@ -167,18 +193,18 @@ jobs:
           print(f'| Passed | {passed} |')
           print(f'| Failed | {failures + errors} |')
           print(f'| Skipped | {skipped} |')
-          " >> $GITHUB_STEP_SUMMARY
+          " >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Set result output
         id: set-result
         if: always()
-        run: echo "result=${{ job.status }}" >> $GITHUB_OUTPUT
+        run: echo "result=${{ job.status }}" >> "$GITHUB_OUTPUT"
 
   coverage:
     name: Combined coverage (${{ inputs.component }})
-    if: always() && inputs.test-shards == 2
-    needs: test
+    if: always() && inputs.test-shards > 1
+    needs: [lint, test]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -189,11 +215,12 @@ jobs:
       run:
         working-directory: ${{ inputs.component }}
     steps:
-      - name: Require every test shard to succeed
+      - name: Require lint and every test shard to succeed
         working-directory: .
         env:
+          LINT_RESULT: ${{ needs.lint.result }}
           TEST_RESULT: ${{ needs.test.result }}
-        run: test "$TEST_RESULT" = success
+        run: test "$LINT_RESULT" = success && test "$TEST_RESULT" = success
 
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -216,22 +243,38 @@ jobs:
           name: coverage-${{ inputs.component }}-2
           path: ${{ inputs.component }}/coverage-shards/2
 
+      - name: Download coverage shard 3
+        if: inputs.test-shards == 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-${{ inputs.component }}-3
+          path: ${{ inputs.component }}/coverage-shards/3
+
+      - name: Download coverage shard 4
+        if: inputs.test-shards == 4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: coverage-${{ inputs.component }}-4
+          path: ${{ inputs.component }}/coverage-shards/4
+
       - name: Combine coverage and enforce threshold
         shell: bash
         env:
           COMPONENT: ${{ inputs.component }}
+          TEST_SHARDS: ${{ inputs.test-shards }}
         run: |
           mapfile -t files < <(find coverage-shards -type f)
-          test "${#files[@]}" -eq 2
-          test -f coverage-shards/1/.coverage.shard-1
-          test -f coverage-shards/2/.coverage.shard-2
+          test "${#files[@]}" -eq "$TEST_SHARDS"
+          for ((i=1; i<=TEST_SHARDS; i++)); do
+            test -f "coverage-shards/$i/.coverage.shard-$i"
+          done
           python -m pip install --require-hashes -r "$GITHUB_WORKSPACE/.github/workflows/requirements/coverage.txt"
           # Combine can skip unusable inputs, so validate every shard independently.
-          python - <<'PY'
+          python - "${files[@]}" <<'PY'
+          import sys
           from coverage import CoverageData
 
-          for shard in (1, 2):
-              path = f"coverage-shards/{shard}/.coverage.shard-{shard}"
+          for path in sys.argv[1:]:
               data = CoverageData(basename=path)
               data.read()
               recorded_lines = [data.lines(filename) for filename in data.measured_files()]
@@ -241,7 +284,7 @@ jobs:
           PY
           # Normalize runner checkout paths while retaining the project's coverage policy.
           printf '[paths]\nsource =\n    src\n    */%s/src\n' "$COMPONENT" > coverage-paths.ini
-          coverage combine --keep --rcfile=coverage-paths.ini coverage-shards/1 coverage-shards/2
+          coverage combine --keep --rcfile=coverage-paths.ini "${files[@]}"
           coverage report --rcfile=pyproject.toml --fail-under=${{ inputs.coverage-threshold }}
           coverage xml --rcfile=pyproject.toml --fail-under=${{ inputs.coverage-threshold }} -o coverage.xml
 

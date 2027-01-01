@@ -166,6 +166,26 @@ jobs:
       security-events: write
       actions: read
 
+  # Keep the protected smoke context independent of the component gate.
+  demo-pr:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/demo-smoke.yml
+    permissions:
+      contents: read
+
+  demo-result:
+    # A skipped job must not shadow the direct merge_group check.
+    name: ${{ github.event_name == 'pull_request' && 'Demo Smoke (real)' || 'PR smoke result' }}
+    if: always() && github.event_name == 'pull_request'
+    needs: demo-pr
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require a successful smoke run
+        env:
+          RESULT: ${{ needs.demo-pr.result }}
+        run: test "$RESULT" = success
+
   ci-gate:
     name: ci-gate
     if: always()

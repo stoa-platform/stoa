@@ -240,6 +240,57 @@ def _assert_selected(flags: dict[str, str], *selected: str) -> None:
         assert flags[name] == expected, (name, flags)
 
 
+def test_regression_ci_gate_docs_only(tmp_path: Path) -> None:
+    repo, base = _repo(tmp_path)
+    (repo / "docs/readme.md").write_text("updated\n", encoding="utf-8")
+    flags = _detect(repo, base, _commit(repo, "update docs"))
+    _assert_selected(flags)
+
+    jobs = _load_workflow((ROOT / ".github/workflows/ci-gate.yml").read_text())["jobs"]
+    assert set(jobs["ci-gate"]["needs"]) == set(JOBS)
+    assert jobs["ci-gate"]["if"] == "always()"
+    for component in COMPONENTS:
+        assert jobs[component]["if"] == f"needs.changes.outputs.{component} == 'true'"
+    results, _ = _baseline(set())
+    assert _aggregate(_needs(results, flags)).returncode == 0
+    for required in ("changes", "security"):
+        assert "if" not in jobs[required]
+        assert _aggregate(_needs(results | {required: "skipped"}, flags)).returncode != 0
+
+
+def test_regression_demo_smoke_triggers() -> None:
+    workflows = ROOT / ".github/workflows"
+    smoke = _load_workflow((workflows / "demo-smoke.yml").read_text())
+    triggers = smoke[True]  # PyYAML parses the unquoted "on" key as True.
+    assert set(triggers) == {"merge_group", "push", "workflow_dispatch", "workflow_call"}
+    assert triggers["push"] == {"branches": ["main"]}
+    assert "if" not in smoke["jobs"]["demo-smoke"]
+    assert smoke["jobs"]["demo-smoke"]["name"] == "Demo Smoke (real)"
+
+    candidate = _load_workflow((workflows / "demo-candidate-smoke.yml").read_text())
+    assert "pull_request" in candidate[True]
+    replay = candidate["jobs"]["demo-smoke-replay"]
+    assert replay["uses"] == "./.github/workflows/demo-smoke.yml"
+    assert set(replay["with"]) == {"revision", "images"}
+    assert "if" not in replay
+
+    gate = _load_workflow((workflows / "ci-gate.yml").read_text())
+    assert {"pull_request", "merge_group"} <= gate[True].keys()
+    jobs = gate["jobs"]
+    assert jobs["demo-pr"]["uses"] == replay["uses"]
+    assert jobs["demo-pr"]["if"] == "github.event_name == 'pull_request'"
+    assert "demo-pr" not in jobs["ci-gate"]["needs"]
+    check = jobs["demo-result"]
+    assert check["needs"] == "demo-pr"
+    assert check["if"] == "always() && github.event_name == 'pull_request'"
+    assert check["name"] == "${{ github.event_name == 'pull_request' && 'Demo Smoke (real)' || 'PR smoke result' }}"
+    step = check["steps"][0]
+    assert step["env"]["RESULT"] == "${{ needs.demo-pr.result }}"
+    for state in ("success", "failure", "skipped", "cancelled", ""):
+        proc = subprocess.run(["bash", "-c", step["run"]], env={**os.environ, "RESULT": state})
+        assert (proc.returncode == 0) == (state == "success")
+
+
 def test_detect_addition(tmp_path: Path) -> None:
     repo, base = _repo(tmp_path)
     (repo / "control-plane-api" / "src" / "new.py").write_text("add\n", encoding="utf-8")

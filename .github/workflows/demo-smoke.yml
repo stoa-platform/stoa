@@ -1,10 +1,7 @@
 name: Demo Smoke (real)
 
 on:
-  pull_request:
-    branches:
-      - main
-    types: [opened, synchronize, reopened, ready_for_review]
+  # CI Gate calls this workflow for the required PR check.
   merge_group:
   push:
     branches:

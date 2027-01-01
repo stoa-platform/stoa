@@ -1,5 +1,5 @@
 import { Activity, GitBranch, Globe, Server, Shield, Zap, type LucideIcon } from 'lucide-react';
-import type { GatewayInstance, GatewayMode } from '../../types';
+import type { GatewayInstance, GatewayMode, GatewayXdsSync } from '../../types';
 
 export const TYPE_DISPLAY: Record<string, { label: string; icon: LucideIcon }> = {
   stoa: { label: 'STOA', icon: Zap },
@@ -30,6 +30,7 @@ const TARGET_LABELS: Record<string, string> = {
   webmethods: 'webMethods',
   gravitee: 'Gravitee',
   agentgateway: 'Agent Gateway',
+  envoy: 'Envoy',
 };
 
 const TOPOLOGY_LABELS: Record<string, string> = {
@@ -159,6 +160,24 @@ export function deploymentModeValue(gw: GatewayInstance): string | null {
   if (gw.mode === 'edge-mcp' || gw.gateway_type === 'stoa_edge_mcp') return 'edge';
   if (gw.mode === 'connect') return 'connect';
   return gw.deployment_mode ?? null;
+}
+
+const XDS_STATES = {
+  acked: 'ACK',
+  nacked: 'NACK',
+  pending: 'Pending',
+  unknown: 'Unknown',
+} satisfies Record<GatewayXdsSync['status'], string>;
+
+export function envoySyncLabel(gw: GatewayInstance): string | null {
+  if (gw.target_gateway_type !== 'envoy') return null;
+  const sync = gw.xds_sync;
+  const state =
+    sync && Object.prototype.hasOwnProperty.call(XDS_STATES, sync.status)
+      ? XDS_STATES[sync.status]
+      : 'Unknown';
+  // current_version is the last confirmed version, even after a later rejection.
+  return 'xDS ' + state + ' · Confirmed: ' + (sync?.current_version?.trim() || 'Unavailable');
 }
 
 export function targetLabel(gw: GatewayInstance, fallback: string): string {

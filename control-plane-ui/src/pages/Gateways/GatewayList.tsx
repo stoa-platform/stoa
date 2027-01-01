@@ -31,6 +31,7 @@ import {
   TYPE_DISPLAY,
   deploymentLabel,
   displayUrl,
+  envoySyncLabel,
   externalUrl,
   gatewayExternalLinks,
   gatewayUrls,
@@ -630,6 +631,7 @@ function GatewayRow({
   const isDeleted = !!gw.deleted_at;
   const modeLabel = deploymentLabel(gw);
   const target = targetLabel(gw, typeInfo.label);
+  const syncLabel = envoySyncLabel(gw);
   const topology = topologyLabel(gw);
   const urls = gatewayUrls(gw);
   const links = gatewayExternalLinks(urls);
@@ -703,7 +705,15 @@ function GatewayRow({
           )}
         </div>
         <div className="flex items-center gap-2 mt-0.5">
-          <span className="text-xs text-neutral-500 dark:text-neutral-400">{target}</span>
+          <span
+            className={
+              syncLabel
+                ? 'rounded bg-indigo-50 px-1.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300'
+                : 'text-xs text-neutral-500 dark:text-neutral-400'
+            }
+          >
+            {target}
+          </span>
           {topology && (
             <>
               <span className="text-neutral-300 dark:text-neutral-600">&middot;</span>
@@ -715,6 +725,7 @@ function GatewayRow({
             {displayUrl(urls.primaryUrl)}
           </span>
         </div>
+        {syncLabel && <p className="mt-1 break-all text-xs text-muted">{syncLabel}</p>}
         {links.length > 0 && (
           <div className="flex items-center gap-3 mt-0.5">
             {links.map(({ label, href, icon: LinkIcon }) => (
@@ -829,6 +840,7 @@ function GatewayDetailPanel({
   const target = targetLabel(gw, typeInfo.label);
   const topology = topologyLabel(gw);
   const urls = gatewayUrls(gw);
+  const syncLabel = envoySyncLabel(gw);
 
   return (
     <Modal
@@ -877,6 +889,7 @@ function GatewayDetailPanel({
               </span>
             )}
             <span className="text-xs text-muted">{target}</span>
+            {syncLabel && <span className="break-all text-xs text-muted">{syncLabel}</span>}
             {topology && <span className="text-xs text-muted">{topology}</span>}
             {gw.source === 'argocd' && (
               <span className="inline-flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-medium rounded bg-teal-100 text-teal-700 dark:bg-teal-900/30 dark:text-teal-400">

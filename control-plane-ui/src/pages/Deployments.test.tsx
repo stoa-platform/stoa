@@ -53,6 +53,9 @@ const mockGetTenants = vi.fn().mockResolvedValue([
   },
 ]);
 const mockGetApis = vi.fn().mockResolvedValue([]);
+const mockRollback = vi.fn();
+const mockConfirm = vi.fn().mockResolvedValue(false);
+const mockToast = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
 const mockListDeployments = vi.fn().mockResolvedValue({
   items: [],
   total: 0,
@@ -70,7 +73,7 @@ vi.mock('../services/api', () => ({
     getTenants: (...args: unknown[]) => mockGetTenants(...args),
     getApis: (...args: unknown[]) => mockGetApis(...args),
     listDeployments: (...args: unknown[]) => mockListDeployments(...args),
-    rollbackDeployment: vi.fn().mockResolvedValue({}),
+    rollbackDeployment: (...args: unknown[]) => mockRollback(...args),
     getDeploymentLogs: vi.fn().mockResolvedValue({ items: [], total: 0 }),
   },
 }));
@@ -97,11 +100,11 @@ vi.mock('../config', () => ({
 
 // Mock shared components
 vi.mock('@stoa/shared/components/Toast', () => ({
-  useToastActions: () => ({ success: vi.fn(), error: vi.fn(), info: vi.fn() }),
+  useToastActions: () => mockToast,
 }));
 
 vi.mock('@stoa/shared/components/ConfirmDialog', () => ({
-  useConfirm: () => [vi.fn().mockResolvedValue(false), null],
+  useConfirm: () => [mockConfirm, null],
 }));
 
 vi.mock('@stoa/shared/components/EmptyState', () => ({
@@ -378,6 +381,73 @@ describe('DeploymentHistoryTab', () => {
     });
     expect(screen.getByText('Previous')).toBeInTheDocument();
     expect(screen.getByText('Next')).toBeInTheDocument();
+  });
+
+  async function requestRollback(confirmed: boolean) {
+    mockListDeployments.mockResolvedValue({
+      items: [mockDeployment()],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    });
+    mockConfirm.mockResolvedValueOnce(confirmed);
+    await switchToHistoryTab();
+    const button = await screen.findByRole('button', { name: 'Rollback' });
+    mockListDeployments.mockClear();
+    fireEvent.click(button);
+    await waitFor(() => expect(mockConfirm).toHaveBeenCalledTimes(1));
+  }
+
+  it('describes the server-selected target and does nothing on cancellation', async () => {
+    await requestRollback(false);
+    const dialog = mockConfirm.mock.calls[0][0];
+    expect(dialog.title).toBe('Rollback Deployment');
+    expect(dialog.message).toContain('Payment API');
+    expect(dialog.message).toContain('dev');
+    expect(dialog.message).toMatch(/latest successful version/i);
+    expect(dialog.message).toMatch(/may be the current version/i);
+    expect(dialog.confirmLabel).toBe('Request rollback');
+    expect(mockListDeployments).not.toHaveBeenCalled();
+    expect(mockRollback).not.toHaveBeenCalled();
+  });
+
+  it('reports a pending request and refreshes history without claiming completion', async () => {
+    mockRollback.mockResolvedValueOnce(mockDeployment({ status: 'pending' }));
+    await requestRollback(true);
+    await waitFor(() => expect(mockToast.success).toHaveBeenCalledTimes(1));
+    expect(mockToast.success).toHaveBeenCalledWith(
+      'Rollback requested for Payment API in dev. Check deployment history for progress.'
+    );
+    expect(mockRollback).toHaveBeenCalledTimes(1);
+    expect(mockRollback).toHaveBeenCalledWith('oasis-gunters', 'deploy-1');
+    expect(mockListDeployments).toHaveBeenCalledTimes(1);
+    expect(mockToast.error).not.toHaveBeenCalled();
+  });
+
+  it('prevents a second request while the first is being submitted', async () => {
+    let finish!: () => void;
+    mockRollback.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      })
+    );
+    await requestRollback(true);
+    const button = screen.getByRole('button', { name: 'Rollback' });
+    await waitFor(() => expect(button).toBeDisabled());
+    fireEvent.click(button);
+    expect(mockConfirm).toHaveBeenCalledTimes(1);
+    expect(mockToast.success).not.toHaveBeenCalled();
+    finish();
+    await waitFor(() => expect(mockToast.success).toHaveBeenCalledTimes(1));
+    expect(await screen.findByRole('button', { name: 'Rollback' })).toBeEnabled();
+  });
+
+  it('reports a rejected request without refreshing history or showing success', async () => {
+    mockRollback.mockRejectedValueOnce(new Error('Rollback unavailable'));
+    await requestRollback(true);
+    await waitFor(() => expect(mockToast.error).toHaveBeenCalledWith('Rollback unavailable'));
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(mockListDeployments).not.toHaveBeenCalled();
   });
 
   // 4-persona RBAC: rollback button visibility

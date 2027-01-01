@@ -37,6 +37,30 @@ for _ in {1..30}; do
 done
 : "${STOA_AUDIT_TRACE_ID:?No authenticated demo tool call found in Tempo}"
 echo "Matched the authenticated MCP call in Tempo."
+# Data Prepper buffers its writes. Wait for this exact trace via the tenant API,
+# never accept a successful HTTP response with an empty backend.
+python3 - <<'PY'
+import json, os, time, urllib.request, urllib.error
+trace = os.environ["STOA_AUDIT_TRACE_ID"]
+request = urllib.request.Request(
+    "http://localhost:8000/v1/monitoring/transactions?trace_id=" + trace,
+    headers={"Authorization": "Bearer " + os.environ["DEMO_ADMIN_TOKEN"]},
+)
+deadline = time.monotonic() + 75
+while True:
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as error:
+        raise SystemExit(f"Tenant transactions API returned {error.code}") from None
+    if (result.get("source") == "opensearch" and result.get("demo_mode") is False
+            and any(row["trace_id"] == trace for row in result["transactions"])):
+        print("OpenSearch returned the same trace via the tenant API.")
+        break
+    if time.monotonic() >= deadline:
+        raise SystemExit("Trace unavailable via tenant API after ingestion deadline")
+    time.sleep(3)
+PY
 PARZIVAL_PASSWORD=$(awk -F '\t' '$1=="demo-admin"{print $2; exit}' "$RUNNER_TEMP/console-users")
 : "${PARZIVAL_PASSWORD:?Missing ephemeral user}"
 rm -f "$RUNNER_TEMP/console-users"

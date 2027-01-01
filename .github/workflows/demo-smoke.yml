@@ -529,6 +529,18 @@ jobs:
         timeout-minutes: 5
         run: bash e2e/scripts/console-live-audit.sh
 
+      - name: Summarize audit backend failures
+        if: failure() && env.STOA_CONSOLE_AUDIT == '1'
+        working-directory: deploy/docker-compose
+        run: |
+          set -euo pipefail
+          for svc in data-prepper audit-otel control-plane-api; do
+            echo "$svc"
+            docker compose -f docker-compose.yml -f docker-compose.demo.yml -f docker-compose.console-audit.yml --profile demo logs --no-color "$svc" 2>&1 |
+              grep -Eio 'connection refused|connection error|connected to opensearch|opensearch connection failed|authenticationexception|authorizationexception|index_not_found_exception|resource_already_exists_exception|mapper_parsing_exception|search_phase_execution_exception|illegal_argument_exception|failed to list transactions|strict_dynamic_mapping_exception|no mapping found|timeout|SSLerror|NotFoundError|ConnectionError|RequestError|TransportError|TypeError|ValueError|ValidationError|failed to export|failed to send|unavailable|unauthorized|forbidden|HTTP/[0-9.]+ [45][0-9]{2}' |
+              sort | uniq -c || true
+          done
+
       - name: Encrypt private Console evidence
         if: always() && env.STOA_CONSOLE_AUDIT == '1'
         env:

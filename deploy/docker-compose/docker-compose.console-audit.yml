@@ -1,5 +1,9 @@
 # Isolated demo audit only. No published collector ports.
 services:
+  control-plane-api:
+    depends_on:
+      opensearch-init:
+        condition: service_completed_successfully
   stoa-gateway:
     environment:
       STOA_OTEL_ENDPOINT: http://audit-otel:4317

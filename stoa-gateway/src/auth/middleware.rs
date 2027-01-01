@@ -228,6 +228,8 @@ pub async fn auth_middleware(
                             AuthError::unauthorized("Invalid audience")
                         }
                         JwtError::InvalidSignature => AuthError::unauthorized("Invalid signature"),
+                        // Provider errors can carry internal addresses or issuers.
+                        JwtError::OidcError(_) => AuthError::unauthorized("Invalid token"),
                         _ => AuthError::unauthorized(&e.to_string()),
                     }
                 })?;
@@ -796,6 +798,61 @@ mod tests {
         let cloned = state.clone();
         assert_eq!(cloned.validator.cache_size(), 0);
     }
+
+    #[tokio::test]
+    async fn regression_oidc_provider_failure_details_stay_out_of_response() {
+        use crate::auth::oidc::{OidcProvider, OidcProviderConfig};
+        use crate::control_plane::tool_proxy::tests::closed_url;
+        use axum::{routing::get, Router};
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use tower::ServiceExt;
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(path("/realms/stoa/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": "http://internal.example/realms/stoa",
+                "authorization_endpoint": "http://internal.example/auth",
+                "token_endpoint": "http://internal.example/token",
+                "jwks_uri": "http://internal.example/jwks"
+            })))
+            .mount(&server)
+            .await;
+        // Key lookup precedes signature verification, so a dummy signature suffices.
+        let token = [r#"{"alg":"RS256","kid":"test-key"}"#, "{}", "signature"]
+            .map(|part| URL_SAFE_NO_PAD.encode(part))
+            .join(".");
+
+        // An issuer mismatch, then a transport error carrying the internal address.
+        for internal in [server.uri(), closed_url()] {
+            let provider = OidcProvider::new(OidcProviderConfig {
+                issuer_url: "https://canonical.example/realms/stoa".into(),
+                internal_base_url: Some(internal),
+                ..OidcProviderConfig::default()
+            });
+            let auth = AuthState::new(Arc::new(JwtValidator::new(Arc::new(provider))));
+            let app = Router::new()
+                .route("/", get(|| async { StatusCode::OK }))
+                .route_layer(axum::middleware::from_fn_with_state(auth, auth_middleware));
+            let request = Request::builder()
+                .uri("/")
+                .header(AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            let body = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(
+                body,
+                serde_json::json!({"error": "unauthorized", "message": "Invalid token"})
+            );
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
     #[test]
     fn regression_cached_subscription_must_match_the_signed_tenant() {
         let mut user =

@@ -3211,6 +3211,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_numeric_acr_published_route() {
+        use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
+        let issuer = "https://issuer.example";
+        let mut state = AppState::new(Default::default());
+        state.jwt_validator = Some(cached_validator(issuer).await);
+        let route = ping_route();
+        state.policy_registry.upsert(jwt_policy(&route.id));
+        state.route_registry.upsert(route);
+        let token = mcp_test_mint(issuer, serde_json::json!({"tenant_id":"demo","acr":2}));
+        let response = call(state, Some(&token)).await;
+        assert_eq!(response.status(), 401);
+        assert_eq!(
+            www_authenticate(&response),
+            r#"Bearer realm="stoa", error="invalid_token""#
+        );
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
+            serde_json::json!({"error":"unauthorized","message":"Invalid token"})
+        );
+    }
+
+    #[tokio::test]
     async fn regression_bound_jwt_requires_proof_on_dynamic_routes() {
         use crate::auth::jwt::tests::{cached_validator, mcp_test_mint};
         use serde_json::json;

@@ -324,7 +324,10 @@ pub fn build_router(state: AppState) -> Router {
                         supervision::supervision_middleware,
                     ));
                 let edge_base = if authenticated {
-                    sender(edge_base)
+                    sender(edge_base.layer(axum::middleware::from_fn_with_state(
+                        state.clone(),
+                        auth::middleware::check_challenge_tool,
+                    )))
                 } else {
                     edge_base
                 };

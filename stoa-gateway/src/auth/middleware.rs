@@ -19,7 +19,7 @@ use serde::Serialize;
 use std::sync::Arc;
 use tracing::{debug, instrument, warn};
 
-use super::claims::Claims;
+use super::claims::{Acr, Claims};
 use super::jwt::{JwtError, JwtValidator, ValidatedToken};
 use super::sender_constraint::SenderRefused;
 use super::subscription::{SubscriptionError, SubscriptionInfo, SubscriptionValidator};
@@ -305,12 +305,8 @@ pub async fn mcp_jwt_required(
         }
     };
 
-    let auth_header = request
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-
-    let header = match auth_header {
+    let authorization = request.headers().get(AUTHORIZATION).cloned();
+    let header = match authorization.as_ref().and_then(|v| v.to_str().ok()) {
         Some(h) => h,
         None => {
             let response = mcp_auth_challenge(
@@ -333,13 +329,28 @@ pub async fn mcp_jwt_required(
         }
     };
 
-    let claims = match validator
-        .validate_mcp(
-            extracted.token,
-            state.config.mcp_audience.as_deref().unwrap_or_default(),
-        )
-        .await
+    let audience = state.config.mcp_audience.as_deref().unwrap_or_default();
+    let mut validation = validator.validate_mcp(extracted.token, audience).await;
+    // Inspect the body only on this refusal. The v1 route also receives approval replies.
+    if matches!(validation, Err(JwtError::MalformedAcr))
+        && request.method() == axum::http::Method::POST
+        && refusals::is_tool_call(request.uri().path())
     {
+        let body = std::mem::take(request.body_mut());
+        let read = axum::body::to_bytes(body, 2 * 1024 * 1024);
+        let bytes = tokio::time::timeout(std::time::Duration::from_secs(1), read)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        let call = refusals::parse_rest_call(request.uri().path(), &bytes);
+        *request.body_mut() = Body::from(bytes);
+        if let Some(call) = call {
+            validation = super::tenant::challenge_claims(&state, &validator, extracted.token).await;
+            request.extensions_mut().insert(ChallengeTarget(call.name));
+        }
+    }
+    let claims = match validation {
         Ok(c) => c,
         Err(e) => {
             if matches!(e, JwtError::TenantRequired) {
@@ -368,8 +379,13 @@ pub async fn mcp_jwt_required(
 
     // Reject a missing binding before the optional policy fast path. The sender
     // middleware verifies the actual proof once, after certificate extraction.
+    let challenge_only = matches!(claims.acr, Some(Acr::Malformed));
     if let Err(error) = validator.sender.check_scheme(extracted, &claims) {
-        let response = error.into_response();
+        let response = if challenge_only {
+            invalid_tool_token()
+        } else {
+            error.into_response()
+        };
         return refusals::http(&state, "invalid_token", None, request, response).await;
     }
     let validated = ValidatedToken::new(extracted.token.to_string(), claims);
@@ -382,10 +398,44 @@ pub async fn mcp_jwt_required(
     if tool_call && response.extensions().get::<SenderRefused>().is_some() {
         // The sender middleware refused after the body was handed over, so the tool is
         // unknown. The token is not proven to be the caller's: its identity is left out.
+        let response = if challenge_only {
+            invalid_tool_token()
+        } else {
+            response
+        };
         let call = Some(ToolsCallRequest::default());
         return refusals::auth(&state, "Invalid sender proof", call, response).await;
     }
     response
+}
+
+pub(crate) fn invalid_tool_token() -> Response {
+    mcp_auth_challenge(
+        r#"Bearer error="invalid_token", resource_metadata="/.well-known/oauth-protected-resource""#,
+        "Invalid token",
+    )
+}
+
+#[derive(Clone)]
+struct ChallengeTarget(String);
+
+/// Resolve the tool only after sender verification and before charging a REST call.
+pub(crate) async fn check_challenge_tool(
+    State(state): State<AppState>,
+    mut request: Request<Body>,
+    next: Next,
+) -> Response {
+    if let Some(ChallengeTarget(name)) = request.extensions_mut().remove::<ChallengeTarget>() {
+        let allowed = request
+            .extensions()
+            .get::<AuthenticatedUser>()
+            .is_some_and(|user| crate::mcp::handlers::can_challenge(&state, &user.claims, &name));
+        if !allowed {
+            return refusals::http(&state, "invalid_token", None, request, invalid_tool_token())
+                .await;
+        }
+    }
+    next.run(request).await
 }
 
 /// Require a validated JWT, including when no validator is configured.

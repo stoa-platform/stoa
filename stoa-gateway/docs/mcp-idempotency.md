@@ -164,6 +164,18 @@ body, including when the client prefers event streams. Existing HTTP promotions
 are 401 for step-up authentication with `WWW-Authenticate`, 429 for rate limits
 and 503 for journal unavailability. Batches stay HTTP 200 and can mix outcomes.
 
+**Breaking change for non-string ACRs.** A single REST or HTTP JSON-RPC tool
+call with a non-null, non-string `acr` now gets a 401
+`insufficient_user_authentication` challenge after permission checks if the
+tool requires a level or a maximum age, even with a recent `auth_time`.
+Administrative actions still reject the token before charging the call.
+A challenged attempt counts toward quotas and rate limits. When enabled,
+the token budget counts the estimated input tokens and the department budget
+cache tracks the department before the challenge. The call cannot reserve
+a key, replay a result or request approval. Configure the identity provider to emit
+a string to avoid repeated challenges. A null `acr` remains equivalent to
+an absent claim. Other tools and entire batches still reject malformed tokens.
+
 ## Local regression tests
 
 Use a disposable local PostgreSQL database with permission to create schemas

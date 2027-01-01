@@ -22,8 +22,8 @@ use uuid::Uuid;
 
 use crate::auth::tenant::request_mcp_http_identity;
 use crate::mcp::handlers::{
-    extract_auth_context, list_permitted_tools, AuthContext, AuthError, JournalUnavailable,
-    StepUpRequired, ToolsCallRequest, DECISION_HEADER,
+    extract_auth_context, list_permitted_tools, AuthContext, AuthError, InvalidToolToken,
+    JournalUnavailable, StepUpRequired, ToolsCallRequest, DECISION_HEADER,
 };
 use crate::mcp::refusals;
 use crate::mcp::resources::read_permitted_tool_resource;
@@ -119,6 +119,9 @@ pub const INTERNAL_ERROR: i32 = -32603;
 
 // Every method needs a verified identity. The stateless anonymous handshake is opt-in.
 
+const RPC_AUTH_CHALLENGE: &str =
+    r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#;
+
 async fn rpc_auth_failure(
     state: &AppState,
     error: AuthError,
@@ -130,9 +133,7 @@ async fn rpc_auth_failure(
     if status == StatusCode::UNAUTHORIZED {
         response.headers_mut().insert(
             "WWW-Authenticate",
-            axum::http::HeaderValue::from_static(
-                r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#,
-            ),
+            axum::http::HeaderValue::from_static(RPC_AUTH_CHALLENGE),
         );
     }
     refusals::auth(state, message, call, response).await
@@ -306,9 +307,28 @@ async fn handle_sse_post_inner(
             return Json(response).into_response();
         }
     }
-    let identity = request_mcp_http_identity(&state, &parts).await;
+    let tool = request
+        .params
+        .as_ref()
+        .and_then(|params| params["name"].as_str());
+    let identity = if request.method == "tools/call" && tool.is_some() {
+        crate::auth::tenant::request_tool_call_identity(&state, &parts.headers, Some(&parts)).await
+    } else {
+        request_mcp_http_identity(&state, &parts).await
+    };
     let headers = parts.headers;
-    let auth = match crate::mcp::handlers::auth_context_from_identity(&state, identity) {
+    let auth =
+        crate::mcp::handlers::auth_context_from_identity(&state, identity).and_then(|auth| {
+            if auth.challenge_only()
+                && tool
+                    .and_then(|name| auth.challenge_tool(&state, name))
+                    .is_none()
+            {
+                return Err((StatusCode::UNAUTHORIZED, "Invalid token"));
+            }
+            Ok(auth)
+        });
+    let auth = match auth {
         Ok(auth) => auth,
         Err(error) => {
             let call = json!({"method": request.method, "params": request.params});
@@ -316,6 +336,11 @@ async fn handle_sse_post_inner(
             return rpc_auth_failure(&state, error, request.id, call).await;
         }
     };
+    if auth.challenge_only() {
+        let mut limits = HeaderMap::new();
+        let reply = handle_tools_call(&state, &request, &headers, "", auth, &mut limits).await;
+        return single_response(reply, &headers, limits, None);
+    }
     let owner = SessionOwner::from_auth(&auth);
 
     // Resolve or create session
@@ -375,6 +400,15 @@ async fn handle_sse_post_inner(
         ),
     };
 
+    single_response(response, &headers, limits, Some(&session_id))
+}
+
+fn single_response(
+    response: JsonRpcResponse,
+    headers: &HeaderMap,
+    limits: HeaderMap,
+    session_id: Option<&str>,
+) -> Response {
     // Content negotiation (MCP Streamable HTTP spec 2025-03-26): if
     // `Accept` favors `text/event-stream`, wrap the JSON-RPC response in an
     // SSE frame; otherwise keep the legacy `application/json` body for
@@ -386,7 +420,7 @@ async fn handle_sse_post_inner(
     let mut resp = if !step_up
         && !store_unavailable
         && !has_code(RATE_LIMITED)
-        && accepts_event_stream(&headers)
+        && accepts_event_stream(headers)
     {
         build_sse_single_response(&response)
     } else {
@@ -405,7 +439,7 @@ async fn handle_sse_post_inner(
         *resp.status_mut() = StatusCode::TOO_MANY_REQUESTS;
         resp.headers_mut().extend(limits);
     }
-    if let Ok(header_value) = session_id.parse() {
+    if let Some(header_value) = session_id.and_then(|id| id.parse().ok()) {
         resp.headers_mut().insert("Mcp-Session-Id", header_value);
     }
     resp
@@ -1012,6 +1046,17 @@ async fn handle_tools_call(
             .await
         }
     };
+    // A registry change invalidated the call. It already has one anonymous refusal.
+    if response.extensions().get::<InvalidToolToken>().is_some() {
+        limits.insert(
+            header::WWW_AUTHENTICATE,
+            axum::http::HeaderValue::from_static(RPC_AUTH_CHALLENGE),
+        );
+        if let Some(id) = response.headers().get(DECISION_HEADER) {
+            limits.insert(DECISION_HEADER, id.clone());
+        }
+        return JsonRpcResponse::error(request.id.clone(), -32001, "Invalid token");
+    }
     if let Some(challenge) = response.extensions().get::<StepUpRequired>() {
         limits.insert(header::WWW_AUTHENTICATE, challenge.0.clone());
     }

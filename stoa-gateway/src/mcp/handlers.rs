@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tracing::instrument::WithSubscriber;
 use tracing::{debug, error, instrument, warn, Instrument};
 
+use crate::auth::claims::Acr;
 use crate::auth::sender_constraint::VerifiedSender;
 use crate::auth::strong_auth::{filter_admin_scope, validate_privileged_claims};
 use crate::cache::SemanticCache;
@@ -87,7 +88,7 @@ pub enum ToolContent {
 /// Identity used by every MCP transport. Only validated claims can populate it.
 #[derive(Clone)]
 pub(super) struct AuthContext {
-    acr: Option<String>,
+    acr: Option<Acr>,
     auth_time: Option<i64>,
     authorization_details: Option<Value>,
     pub(super) user_id: Option<String>,
@@ -107,7 +108,27 @@ pub(crate) type AuthError = (StatusCode, &'static str);
 #[derive(Clone)]
 pub(super) struct StepUpRequired(pub HeaderValue);
 
+#[derive(Clone)]
+pub(super) struct InvalidToolToken;
+
 impl AuthContext {
+    pub(super) fn challenge_only(&self) -> bool {
+        matches!(self.acr, Some(Acr::Malformed))
+    }
+
+    /// Only disclose assurance requirements for a visible, non-administrative tool.
+    /// Use the catalog scope policy here. The execution policy still runs with arguments.
+    pub(super) fn challenge_tool(&self, state: &AppState, name: &str) -> Option<Arc<dyn Tool>> {
+        let tool = state.tool_registry.get_for_tenant(name, &self.tenant_id)?;
+        require_admin_action(self.admin_authorization, tool.required_action()).ok()?;
+        if tool.step_up() == (None, None) {
+            return None;
+        }
+        let ctx = self.tool_context(&HeaderMap::new(), String::new());
+        check_tool_policy_with(&state.uac_enforcer, tool.as_ref(), &ctx, None, true).ok()?;
+        Some(tool)
+    }
+
     /// Match one RFC 9396 entry against the canonical tool and the forwarded arguments.
     /// Omitted arguments are null for REST and A2A, {} for MCP JSON-RPC.
     fn allows_tool_call(&self, tool: &dyn Tool, arguments: &Value) -> bool {
@@ -146,7 +167,13 @@ impl AuthContext {
             self.auth_time
                 .is_some_and(|t| t <= now && now.abs_diff(t) <= max)
         });
-        if fresh && acr.is_none_or(|a| self.acr.as_deref() == Some(a)) {
+        // Malformed assurance can never reach approval, replay or execution.
+        let sufficient = match &self.acr {
+            Some(Acr::Malformed) => false,
+            Some(Acr::Level(level)) => acr.is_none_or(|required| level == required),
+            None => acr.is_none(),
+        };
+        if fresh && sufficient {
             return None;
         }
         let mut header = ERROR.to_owned();
@@ -654,6 +681,15 @@ pub(super) fn verified_tool_auth_context(
     crate::auth::tenant::check_federation_claims(state, &user.claims)
         .map_err(|_| (StatusCode::FORBIDDEN, "Tenant validation failed"))?;
     auth_context_from_claims(state, &user.claims, &user.raw_token)
+}
+
+pub(crate) fn can_challenge(
+    state: &AppState,
+    claims: &crate::auth::claims::Claims,
+    name: &str,
+) -> bool {
+    auth_context_from_claims(state, claims, "")
+        .is_ok_and(|auth| auth.challenge_only() && auth.challenge_tool(state, name).is_some())
 }
 
 pub(super) fn auth_context_from_claims(
@@ -1261,7 +1297,10 @@ async fn mcp_tools_call_inner(
     // Phase 1: Extract JWT auth context
     let auth = match auth {
         Some(auth) => auth,
-        None => match extract_auth_context(&state, &headers).await {
+        None => match auth_context_from_identity(
+            &state,
+            crate::auth::tenant::request_tool_call_identity(&state, &headers, None).await,
+        ) {
             Ok(auth) => auth,
             Err(error) => {
                 return Ok(
@@ -1269,6 +1308,17 @@ async fn mcp_tools_call_inner(
                 )
             }
         },
+    };
+    // Pin the protected tool across policy checks. A removed tool must not trigger a refresh.
+    let protected = if auth.challenge_only() {
+        let Some(tool) = auth.challenge_tool(&state, &request.name) else {
+            let mut response = crate::auth::middleware::invalid_tool_token();
+            response.extensions_mut().insert(InvalidToolToken);
+            return Ok(refusals::auth(&state, "Invalid token", Some(request), response).await);
+        };
+        Some(tool)
+    } else {
+        None
     };
     let mut decision = ToolDecision {
         state: &state,
@@ -1330,11 +1380,12 @@ async fn mcp_tools_call_inner(
         }
         true
     };
-    let tool = match state
-        .tool_registry
-        .get(&request.name)
-        .filter(visible_to_caller)
-    {
+    let tool = match protected.or_else(|| {
+        state
+            .tool_registry
+            .get(&request.name)
+            .filter(visible_to_caller)
+    }) {
         Some(t) => t,
         None => {
             // CAB-1558: Only do sync refresh if tenant was NEVER loaded.

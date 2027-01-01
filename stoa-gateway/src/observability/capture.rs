@@ -18,6 +18,7 @@ const SENSITIVE_HEADERS: &[&str] = &[
     "cookie",
     "set-cookie",
     "proxy-authorization",
+    "dpop",
     "x-api-key",
     "idempotency-key",
 ];
@@ -128,7 +129,15 @@ pub struct SnapshotInput<'a> {
 }
 
 /// Build a complete ErrorSnapshot from request/response data.
-pub fn build_snapshot(input: SnapshotInput<'_>) -> ErrorSnapshot {
+///
+/// Bodies of the OAuth relay endpoints are left out: they carry client credentials
+/// and tokens that PII masking does not recognize.
+pub fn build_snapshot(mut input: SnapshotInput<'_>) -> ErrorSnapshot {
+    if crate::oauth::proxy::is_relay_path(&input.path) {
+        input.request_body = &[];
+        input.response_body = &[];
+    }
+
     let masked_req_headers = mask_headers(input.request_headers, input.extra_patterns);
     let masked_resp_headers = mask_headers(input.response_headers, input.extra_patterns);
 
@@ -175,11 +184,13 @@ mod tests {
         headers.insert("content-type", HeaderValue::from_static("application/json"));
         headers.insert("cookie", HeaderValue::from_static("session=abc"));
         headers.insert("idempotency-key", HeaderValue::from_static("private-key"));
+        headers.insert("dpop", HeaderValue::from_static("proof"));
 
         let masked = mask_headers(&headers, &[]);
         assert_eq!(masked["authorization"], "[REDACTED]");
         assert_eq!(masked["cookie"], "[REDACTED]");
         assert_eq!(masked["idempotency-key"], "[REDACTED]");
+        assert_eq!(masked["dpop"], "[REDACTED]");
         assert_eq!(masked["content-type"], "application/json");
     }
 

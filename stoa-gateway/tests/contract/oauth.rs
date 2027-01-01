@@ -39,7 +39,9 @@ async fn test_openid_configuration_unavailable() {
 }
 
 const BASIC: &str = "Basic Y2xpZW50OnNlY3JldA==";
-const PKCE_BODY: &str = "grant_type=authorization_code&client_id=public&code_verifier=abc";
+// Verifier from RFC 7636 appendix B: 43 characters, the minimum allowed.
+const PKCE_BODY: &str = "grant_type=authorization_code&client_id=public&code=abc\
+    &code_verifier=dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
 
 fn relay_router(keycloak_url: Option<String>) -> axum::Router {
     stoa_gateway::build_router(AppState::new(Config {
@@ -100,6 +102,11 @@ async fn regression_oauth_token_proxy_credentials_and_cache() {
             (None, PKCE_BODY),
             (None, "client_id=client&client_secret=s3cret"),
             (None, assertion_body),
+            // Parameters without a value count as omitted, on both endpoints.
+            (
+                None,
+                "client_id=public&client_assertion=&client_assertion_type=",
+            ),
         ] {
             let headers: Vec<_> = authorization
                 .map(|v| ("authorization", v))
@@ -143,8 +150,18 @@ async fn regression_oauth_token_proxy_credentials_and_cache() {
             assert!(json["error_description"].is_string());
         }
         let oversized = vec![b'a'; 3 * 1024 * 1024];
-        let (status, _, _) = post_form(&router, uri, &[], oversized).await;
+        let (status, _, _) = post_form(&router, uri, &[], oversized.clone()).await;
         assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        // Forbidden headers win over the body size.
+        for headers in [
+            vec![("dpop", "proof")],
+            vec![basic, basic],
+            vec![("authorization", "Bearer token")],
+        ] {
+            let (status, _, response) = post_form(&router, uri, &headers, oversized.clone()).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{uri} {headers:?}");
+            assert!(response.contains("invalid_request"), "{uri} {headers:?}");
+        }
         assert!(idp.received_requests().await.unwrap().is_empty());
 
         // 400, 401 and 503 from the provider are relayed, with every challenge.
@@ -173,4 +190,63 @@ async fn regression_oauth_token_proxy_credentials_and_cache() {
     let (status, _, body) = post_form(&relay_router(None), "/oauth/token", &[], body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.contains("invalid_client"));
+}
+
+/// Responses produced before the handlers run must not be cacheable either.
+#[tokio::test]
+async fn regression_oauth_relay_early_rejections_are_not_cacheable() {
+    let state = AppState::new(Config::default());
+    let monitor = state.memory_monitor.clone();
+    let overloaded = stoa_gateway::build_router(state);
+    monitor.observe(monitor.threshold_bytes());
+
+    let peer = std::net::SocketAddr::from(([192, 0, 2, 1], 4000));
+    let blocked = stoa_gateway::build_router(AppState::new(Config {
+        ip_blocklist: peer.ip().to_string(),
+        ..Config::default()
+    }))
+    .layer(axum::Extension(axum::extract::ConnectInfo(peer)));
+
+    for uri in ["/oauth/token", "/oauth/par"] {
+        let (status, _, _) = post_form(&overloaded, uri, &[], PKCE_BODY).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, _, _) = post_form(&blocked, uri, &[], PKCE_BODY).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    // The policy is limited to the relay endpoints.
+    let request = Request::get("/mcp").body(Body::empty()).unwrap();
+    let response = blocked.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(!response.headers().contains_key("cache-control"));
+}
+
+/// Error snapshots must not retain the credentials sent to the relay endpoints.
+#[tokio::test]
+async fn regression_oauth_relay_snapshots_hold_no_credentials() {
+    let state = AppState::new(Config {
+        snapshot_enabled: true,
+        ..Config::default()
+    });
+    let snapshots = state.snapshot_store.clone();
+    let router = stoa_gateway::build_router(state);
+
+    for uri in ["/oauth/token", "/oauth/par"] {
+        for (id, body) in [
+            ("secret", "client_id=app&client_secret=s3cret"),
+            (
+                "assertion",
+                "client_id=app&client_assertion=s3cret-value&client_assertion_type=\
+                    urn%3Aietf%3Aparams%3Aoauth%3Aclient-assertion-type%3Ajwt-bearer",
+            ),
+        ] {
+            let id = format!("{uri}-{id}");
+            let (status, _, _) = post_form(&router, uri, &[("x-request-id", &id)], body).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+            let snapshot = snapshots.get(&id).expect("5xx snapshot recorded");
+            assert_eq!(snapshot.path, uri);
+            assert_eq!(snapshot.request_body_excerpt, None);
+            assert_eq!(snapshot.response_body_excerpt, None);
+        }
+    }
 }

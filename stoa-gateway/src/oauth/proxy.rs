@@ -14,8 +14,9 @@
 
 use axum::{
     body::Bytes,
-    extract::{rejection::BytesRejection, State},
+    extract::{rejection::BytesRejection, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
@@ -39,7 +40,7 @@ pub async fn token_proxy(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    no_store(relay_client_request(&state, &headers, body, &TOKEN_RELAY).await)
+    relay_client_request(&state, &headers, body, &TOKEN_RELAY).await
 }
 
 /// POST /oauth/par
@@ -54,7 +55,7 @@ pub async fn par_proxy(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    no_store(relay_client_request(&state, &headers, body, &PAR_RELAY).await)
+    relay_client_request(&state, &headers, body, &PAR_RELAY).await
 }
 
 /// What differs between the two relayed endpoints.
@@ -78,11 +79,23 @@ const PAR_RELAY: Relay = Relay {
     check_assertion: false,
 };
 
-/// Forbid caching of a relay response, success or error (RFC 6749 §5.1).
-fn no_store(mut response: Response) -> Response {
-    let headers = response.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+/// Whether `path` is an endpoint that receives client credentials and returns tokens
+/// or request URIs.
+pub(crate) fn is_relay_path(path: &str) -> bool {
+    matches!(path, "/oauth/token" | "/oauth/par")
+}
+
+/// Forbid caching of every relay response, success or error (RFC 6749 §5.1).
+///
+/// Must be the outermost layer, to cover requests rejected by another middleware.
+pub(crate) async fn no_store_middleware(request: Request, next: Next) -> Response {
+    let is_relay = is_relay_path(request.uri().path());
+    let mut response = next.run(request).await;
+    if is_relay {
+        let headers = response.headers_mut();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    }
     response
 }
 
@@ -94,10 +107,7 @@ fn oauth_error(status: StatusCode, error: &str, description: impl Into<String>) 
 /// Return the `Basic` credentials to relay, or why the request must be refused.
 ///
 /// Reasons are fixed strings: they are logged and must never carry credentials.
-fn relayed_credentials(
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Result<Option<HeaderValue>, &'static str> {
+fn relayed_credentials(headers: &HeaderMap) -> Result<Option<HeaderValue>, &'static str> {
     // A proof is bound to the URI it was made for (RFC 9449 §4.3), so it cannot be
     // relayed. Dropping it would silently downgrade the request to a bearer one.
     if headers.contains_key("dpop") {
@@ -126,22 +136,21 @@ fn relayed_credentials(
         return Err("Malformed Authorization header");
     }
 
-    // One authentication method per request (RFC 6749 §2.3). Parameters without a
-    // value count as omitted (§3.2).
-    let in_body = form_urlencoded::parse(body).any(|(name, value)| {
+    let mut value = value.clone();
+    value.set_sensitive(true);
+    Ok(Some(value))
+}
+
+/// Whether the form authenticates the client. Parameters without a value count as
+/// omitted (RFC 6749 §3.2).
+fn has_body_credentials(body: &[u8]) -> bool {
+    form_urlencoded::parse(body).any(|(name, value)| {
         !value.is_empty()
             && matches!(
                 name.as_ref(),
                 "client_secret" | "client_assertion" | "client_assertion_type"
             )
-    });
-    if in_body {
-        return Err("Multiple client authentication methods are not allowed");
-    }
-
-    let mut value = value.clone();
-    value.set_sensitive(true);
-    Ok(Some(value))
+    })
 }
 
 /// Validate client authentication, then forward the request to Keycloak.
@@ -154,35 +163,33 @@ async fn relay_client_request(
     let config = &state.config;
     let operation = relay.operation;
 
+    let refuse = |reason: &'static str| {
+        warn!(operation, reason, "Client authentication refused");
+        oauth_error(StatusCode::BAD_REQUEST, "invalid_request", reason)
+    };
+
+    // Headers first: a forbidden one is refused the same way whatever the body.
+    let authorization = match relayed_credentials(headers) {
+        Ok(authorization) => authorization,
+        Err(reason) => return refuse(reason),
+    };
     let body = match body {
         Ok(body) => body,
         Err(rejection) => return rejection.into_response(),
     };
-
-    let authorization = match relayed_credentials(headers, &body) {
-        Ok(authorization) => authorization,
-        Err(reason) => {
-            warn!(operation, reason, "Client authentication refused");
-            return oauth_error(StatusCode::BAD_REQUEST, "invalid_request", reason);
-        }
-    };
+    // One authentication method per request (RFC 6749 §2.3).
+    if authorization.is_some() && has_body_credentials(&body) {
+        return refuse("Multiple client authentication methods are not allowed");
+    }
 
     // RFC 7523: parse early for format validation + observability; Keycloak handles
     // signature verification.
     if relay.check_assertion {
         match client_auth::parse_client_assertion(&body) {
-            Ok(Some(assertion)) => {
-                let client_id = if assertion.client_id.is_empty() {
-                    "(from JWT iss)"
-                } else {
-                    &assertion.client_id
-                };
-                info!(
-                    client_id = %client_id,
-                    auth_method = "private_key_jwt",
-                    "Token request using JWT Bearer client authentication (RFC 7523)"
-                );
-            }
+            Ok(Some(_)) => info!(
+                auth_method = "private_key_jwt",
+                "Token request using JWT Bearer client authentication (RFC 7523)"
+            ),
             Ok(None) => debug!("Token request using standard client authentication"),
             Err(e) => {
                 // The error can quote request parameters: return it, do not log it.

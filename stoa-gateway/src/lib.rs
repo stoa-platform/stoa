@@ -572,9 +572,9 @@ pub fn build_router(state: AppState) -> Router {
         security_headers::security_headers_middleware,
     ));
 
-    // TCP early filter (CAB-1830): outermost layer — rejects blocked/rate-limited IPs
+    // TCP early filter: outermost filter — rejects blocked/rate-limited IPs
     // before any HTTP processing. Requires into_make_service_with_connect_info in main.
-    if tcp_filter.is_enabled() {
+    let with_tcp_filter = if tcp_filter.is_enabled() {
         let filter = tcp_filter.clone();
         with_security.layer(axum::middleware::from_fn(move |request, next| {
             let filter = filter.clone();
@@ -582,7 +582,10 @@ pub fn build_router(state: AppState) -> Router {
         }))
     } else {
         with_security
-    }
+    };
+
+    // Outside every layer that can answer early, so no OAuth relay response is cacheable.
+    with_tcp_filter.layer(axum::middleware::from_fn(oauth::proxy::no_store_middleware))
 }
 
 // === HTTP Metrics Middleware ===

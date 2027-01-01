@@ -1053,6 +1053,8 @@ export type GatewayInstance = Omit<Schemas['GatewayInstanceResponse'], 'visibili
   endpoints?: Record<string, string> | null;
 };
 
+export type GatewayXdsSync = Schemas['XdsSync'];
+
 export interface GatewayInstanceCreate {
   name: string;
   display_name: string;
@@ -1065,7 +1067,7 @@ export interface GatewayInstanceCreate {
   ui_url?: string;
   endpoints?: Record<string, string>;
   deployment_mode?: 'edge' | 'connect' | 'sidecar';
-  target_gateway_type?: string;
+  target_gateway_type?: Schemas['GatewayInstanceCreate']['target_gateway_type'];
   topology?: 'native-edge' | 'remote-agent' | 'same-pod';
   auth_config?: Record<string, unknown>;
   capabilities?: string[];

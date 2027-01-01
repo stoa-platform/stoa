@@ -33,7 +33,13 @@ import {
 } from 'lucide-react';
 import type { GatewayInstance, GatewayOverviewResponse } from '../../types';
 import { isHttpUrl } from '../../utils/navigation';
-import { deploymentLabel, deploymentModeValue, gatewayUrls, topologyLabel } from './gatewayDisplay';
+import {
+  deploymentLabel,
+  deploymentModeValue,
+  envoySyncLabel,
+  gatewayUrls,
+  topologyLabel,
+} from './gatewayDisplay';
 
 interface DiscoveredAPI {
   name: string;
@@ -183,6 +189,7 @@ export function GatewayDetail() {
     : String(hd.discovered_apis_count ?? '-');
   const urls = gatewayUrls(gateway);
   const modeLabel = deploymentLabel(gateway);
+  const syncLabel = envoySyncLabel(gateway);
   const configDeploymentMode = deploymentModeValue(gateway);
   const topologyText = topologyLabel(gateway);
   const hasVisibilityRestriction =
@@ -217,6 +224,11 @@ export function GatewayDetail() {
                 Disabled
               </span>
             )}
+            {syncLabel && (
+              <span className="rounded bg-indigo-50 px-1.5 text-xs font-medium text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+                Envoy
+              </span>
+            )}
             {modeLabel && (
               <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-indigo-50 text-indigo-700">
                 {modeLabel}
@@ -235,6 +247,7 @@ export function GatewayDetail() {
             )}
           </div>
           <p className="text-sm text-gray-500 font-mono mt-1">{gateway.name}</p>
+          {syncLabel && <p className="mt-1 break-all text-sm text-muted">{syncLabel}</p>}
         </div>
         <div className="flex items-center gap-2">
           {canWrite && (

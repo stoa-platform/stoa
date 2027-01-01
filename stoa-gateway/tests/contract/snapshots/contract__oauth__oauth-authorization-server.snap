@@ -15,8 +15,8 @@ expression: json
   ],
   "issuer": "/realms/stoa",
   "jwks_uri": "/realms/stoa/protocol/openid-connect/certs",
-  "pushed_authorization_request_endpoint": "http://localhost:8080/oauth/par",
-  "registration_endpoint": "http://localhost:8080/oauth/register",
+  "pushed_authorization_request_endpoint": "https://localhost:8080/oauth/par",
+  "registration_endpoint": "https://localhost:8080/oauth/register",
   "require_pushed_authorization_requests": false,
   "response_types_supported": [
     "code"
@@ -32,7 +32,7 @@ expression: json
   "subject_types_supported": [
     "public"
   ],
-  "token_endpoint": "http://localhost:8080/oauth/token",
+  "token_endpoint": "https://localhost:8080/oauth/token",
   "token_endpoint_auth_methods_supported": [
     "none",
     "client_secret_basic",

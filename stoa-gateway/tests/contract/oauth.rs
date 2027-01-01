@@ -9,7 +9,7 @@ use stoa_gateway::config::Config;
 
 fn public_app() -> TestApp {
     TestApp::with_config(Config {
-        gateway_external_url: Some("http://localhost:8080".into()),
+        gateway_external_url: Some("https://localhost:8080".into()),
         ..Config::default()
     })
 }
@@ -29,7 +29,7 @@ async fn test_oauth_mcp_resource_shape() {
     let app = public_app();
     let (_, root) = app.get("/.well-known/oauth-protected-resource").await;
     let mut expected: serde_json::Value = serde_json::from_str(&root).expect("valid JSON");
-    expected["resource"] = "http://localhost:8080/mcp".into();
+    expected["resource"] = "https://localhost:8080/mcp".into();
     let (status, body) = app.get("/.well-known/oauth-protected-resource/mcp").await;
     assert_eq!(status, axum::http::StatusCode::OK);
     let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");

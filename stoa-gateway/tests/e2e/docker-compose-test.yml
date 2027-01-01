@@ -21,7 +21,7 @@ services:
       STOA_GATEWAY_MODE: "edge-mcp"
       STOA_ADMIN_API_TOKEN: ${ADMIN_TOKEN:?ADMIN_TOKEN is required; use run-e2e.sh}
       STOA_CONTROL_PLANE_URL: "http://wiremock:8080"
-      STOA_GATEWAY_EXTERNAL_URL: "http://localhost:18080"
+      STOA_GATEWAY_EXTERNAL_URL: "https://localhost:18080"
       STOA_LOG_LEVEL: "debug"
       STOA_LOG_FORMAT: "json"
       STOA_AUTO_REGISTER: "false"

@@ -176,7 +176,7 @@ pub struct Config {
 
     // === Gateway ===
     /// Public-facing URL of this gateway (for OAuth discovery endpoints).
-    /// Absolute http(s) URL, optionally with a path prefix, without credentials,
+    /// Absolute https URL, optionally with a path prefix, without credentials,
     /// query or fragment. OAuth discovery answers 503 while it is unset or invalid.
     /// Env: STOA_GATEWAY_EXTERNAL_URL. No default.
     #[serde(default)]

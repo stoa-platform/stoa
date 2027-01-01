@@ -58,9 +58,8 @@ impl<'a> PublicBase<'a> {
     /// its parsed form: the parser repairs inputs such as `https:///host`, and the
     /// value published must be the value validated.
     fn parse(raw: &'a str) -> Option<Self> {
-        let rest = raw
-            .strip_prefix("https://")
-            .or_else(|| raw.strip_prefix("http://"))?;
+        // RFC 9728 section 1.2: a resource identifier uses the https scheme.
+        let rest = raw.strip_prefix("https://")?;
         let url = url::Url::parse(raw).ok()?;
         let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         let host = url.host_str()?;
@@ -107,22 +106,36 @@ impl<'a> PublicBase<'a> {
         format!("{}{PROTECTED_RESOURCE}{}{path}", self.origin, self.prefix)
     }
 
-    /// Identifier of the gateway as a whole. A lone slash after the host is kept
-    /// as configured, it does not change the metadata URL.
-    fn root_resource(&self) -> String {
+    /// What follows the prefix in the metadata path of the root resource, whose
+    /// identifier is the setting as written. RFC 9728 section 3.1 drops a slash
+    /// right after the host, but keeps the one ending a path.
+    fn root_suffix(&self) -> &'a str {
         if self.prefix.is_empty() {
-            self.raw.to_owned()
+            ""
         } else {
-            self.url("")
+            &self.raw[self.origin.len() + self.prefix.len()..]
         }
     }
 }
 
-/// Make relative `resource_metadata` challenge values absolute (RFC 9728 section 5.1).
+/// Add the absolute URL to a Bearer challenge without `resource_metadata`, keeping
+/// its other parameters. `None` if there is nothing to add.
+fn complete_bearer(challenge: &str, absolute: &str) -> Option<String> {
+    let (scheme, params) = challenge.split_once(' ').unwrap_or((challenge, ""));
+    if !scheme.eq_ignore_ascii_case("Bearer") || params.contains("resource_metadata=") {
+        return None;
+    }
+    let separator = if params.trim().is_empty() { " " } else { ", " };
+    Some(format!("{}{separator}{absolute}", challenge.trim_end()))
+}
+
+/// Give gateway challenges an absolute `resource_metadata` (RFC 9728 section 5.1).
 ///
-/// Runs once, at the router exit, for every challenge built by the gateway. MCP
-/// resources point to their own document, all other paths to the root one.
-/// Challenges without the relative value come from a backend and stay untouched.
+/// Runs once, at the router exit. MCP resources point to their own document, all
+/// other paths to the root one. The relative value is made absolute on any path.
+/// A Bearer challenge without the parameter is completed on the MCP and admin
+/// paths, which the gateway answers itself. Elsewhere it was relayed from a
+/// backend, whose authorization server is not ours, and stays untouched.
 /// Without a valid public base no absolute URL exists and discovery answers 503,
 /// so the challenge is left as built.
 pub async fn absolute_resource_metadata(
@@ -132,6 +145,8 @@ pub async fn absolute_resource_metadata(
 ) -> Response {
     let path = request.uri().path();
     let resource = MCP_RESOURCE_PATHS.into_iter().find(|known| *known == path);
+    let gateway_owned =
+        resource.is_some() || (path.starts_with("/admin/") && !config.admin_routes_disabled);
     let mut response = next.run(request).await;
     if !matches!(
         response.status(),
@@ -145,7 +160,7 @@ pub async fn absolute_resource_metadata(
     let relative = format!(r#"resource_metadata="{PROTECTED_RESOURCE}""#);
     let absolute = format!(
         r#"resource_metadata="{}""#,
-        base.metadata_url(resource.unwrap_or_default())
+        base.metadata_url(resource.unwrap_or(base.root_suffix()))
     );
     if let axum::http::header::Entry::Occupied(mut entry) =
         response.headers_mut().entry(WWW_AUTHENTICATE)
@@ -154,8 +169,16 @@ pub async fn absolute_resource_metadata(
             let rewritten = value
                 .to_str()
                 .ok()
-                .filter(|challenge| challenge.contains(&relative))
-                .and_then(|c| HeaderValue::from_str(&c.replace(&relative, &absolute)).ok());
+                .and_then(|challenge| {
+                    if challenge.contains(&relative) {
+                        Some(challenge.replace(&relative, &absolute))
+                    } else if gateway_owned {
+                        complete_bearer(challenge, &absolute)
+                    } else {
+                        None
+                    }
+                })
+                .and_then(|challenge| HeaderValue::from_str(&challenge).ok());
             if let Some(rewritten) = rewritten {
                 *value = rewritten;
             }
@@ -171,7 +194,7 @@ pub async fn protected_resource_metadata(
     State(state): State<AppState>,
 ) -> Result<Json<Value>, StatusCode> {
     let base = PublicBase::require(&state.config)?;
-    Ok(resource_document(&base, &base.root_resource()))
+    Ok(resource_document(&base, base.raw))
 }
 
 /// GET /.well-known/oauth-protected-resource/<mcp path>
@@ -189,8 +212,8 @@ pub async fn mcp_resource_metadata(
         .strip_prefix(PROTECTED_RESOURCE)
         .and_then(|path| path.strip_prefix(base.prefix))
         .ok_or(StatusCode::NOT_FOUND)?;
-    if path.is_empty() {
-        return Ok(resource_document(&base, &base.root_resource()));
+    if path.is_empty() || path == base.root_suffix() {
+        return Ok(resource_document(&base, base.raw));
     }
     if !MCP_RESOURCE_PATHS.contains(&path) {
         return Err(StatusCode::NOT_FOUND);
@@ -362,12 +385,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_protected_resource_metadata_defaults() {
-        let state = test_state(None, Some("http://localhost:8080"));
+        let state = test_state(None, Some("https://localhost:8080"));
         let Json(meta) = protected_resource_metadata(State(state)).await.unwrap();
-        assert_eq!(meta["resource"], "http://localhost:8080");
+        assert_eq!(meta["resource"], "https://localhost:8080");
         assert!(meta["authorization_servers"].is_array());
         // authorization_servers points to the gateway itself
-        assert_eq!(meta["authorization_servers"][0], "http://localhost:8080");
+        assert_eq!(meta["authorization_servers"][0], "https://localhost:8080");
         assert!(meta["scopes_supported"].is_array());
         assert_eq!(meta["bearer_methods_supported"][0], "header");
     }
@@ -376,9 +399,9 @@ mod tests {
     fn regression_public_base_is_strictly_validated() {
         for (url, origin, prefix) in [
             ("https://gw.test", "https://gw.test", ""),
-            ("http://gw.test:8080/", "http://gw.test:8080", ""),
+            ("https://gw.test:8080/", "https://gw.test:8080", ""),
             ("https://GW.test:443", "https://GW.test:443", ""),
-            ("http://[::1]:8080", "http://[::1]:8080", ""),
+            ("https://[::1]:8080", "https://[::1]:8080", ""),
             ("https://gw.test/api", "https://gw.test", "/api"),
             ("https://gw.test/a/b/", "https://gw.test", "/a/b"),
         ] {
@@ -397,6 +420,8 @@ mod tests {
             "https:gw.test",
             "https:/gw.test",
             "ftp://gw.test",
+            "http://gw.test",
+            "http://localhost:8080",
             "https://",
             "https:///",
             "https:///gw.test",
@@ -425,7 +450,27 @@ mod tests {
         }
     }
 
-    /// Only 401 and 403 challenges carrying the gateway's own relative value change.
+    #[test]
+    fn regression_bearer_challenges_are_completed() {
+        const URL: &str = r#"resource_metadata="https://gw.test/x""#;
+        for (challenge, expected) in [
+            ("Bearer", Some(format!("Bearer {URL}"))),
+            (
+                r#"bearer error="e", acr_values="2", max_age="300""#,
+                Some(format!(
+                    r#"bearer error="e", acr_values="2", max_age="300", {URL}"#
+                )),
+            ),
+            (r#"Bearer resource_metadata="https://other.test""#, None),
+            (r#"Basic realm="x""#, None),
+            (r#"DPoP error="e""#, None),
+        ] {
+            assert_eq!(complete_bearer(challenge, URL), expected, "{challenge}");
+        }
+    }
+
+    /// Outside the paths the gateway answers itself, only 401 and 403 challenges
+    /// carrying its own relative value change.
     #[tokio::test]
     async fn regression_only_gateway_challenges_are_rewritten() {
         use tower::ServiceExt;
@@ -471,12 +516,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_authorization_server_metadata_defaults() {
-        let state = test_state(None, Some("http://localhost:8080"));
+        let state = test_state(None, Some("https://localhost:8080"));
         let Json(meta) = authorization_server_metadata(State(state)).await.unwrap();
-        assert_eq!(meta["token_endpoint"], "http://localhost:8080/oauth/token");
+        assert_eq!(meta["token_endpoint"], "https://localhost:8080/oauth/token");
         assert_eq!(
             meta["registration_endpoint"],
-            "http://localhost:8080/oauth/register"
+            "https://localhost:8080/oauth/register"
         );
         assert!(meta["scopes_supported"].is_array());
         assert!(meta["grant_types_supported"].is_array());

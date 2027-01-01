@@ -273,11 +273,20 @@ async fn regression_mcp_resource_metadata_exact_match() {
                 }
             }
         }
-        let root = if prefix.is_empty() { setting } else { &server };
+        // The root document keeps the setting as written, its final slash included.
+        let (_, body) = app.get(PRM).await;
+        let document: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(document["resource"], setting);
+        assert_eq!(document["authorization_servers"][0], server);
+        let root_path = if prefix.is_empty() {
+            ""
+        } else {
+            setting.strip_prefix(HOST).unwrap()
+        };
         for path in ["/a2a", "/proxy/backend/mcp"] {
             let url = challenge_url(&app, "POST", path, None).await;
-            assert_eq!(url, format!("{HOST}{PRM}{prefix}"), "{path}");
-            assert_describes(&app, &url, root, &server).await;
+            assert_eq!(url, format!("{HOST}{PRM}{root_path}"), "{path}");
+            assert_describes(&app, &url, setting, &server).await;
         }
     }
 }
@@ -349,6 +358,7 @@ async fn regression_discovery_requires_a_valid_public_url() {
         Some(""),
         Some("gw.example"),
         Some("ftp://gw.example"),
+        Some("http://gw.example"),
         Some("https:///gw.example"),
         Some("https://gw.example?a=b"),
     ] {

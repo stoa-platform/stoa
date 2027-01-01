@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { createAuthMock, renderWithProviders } from '../../test/helpers';
+import { useLocation } from 'react-router-dom';
+import { config } from '../../config';
 import { useAuth } from '../../contexts/AuthContext';
 import type { PersonaRole } from '../../test/helpers';
 
@@ -55,6 +57,7 @@ vi.mock('../../services/api', () => ({
 // Mock config with dashboards
 vi.mock('../../config', () => ({
   config: {
+    features: { enableAdvancedScreens: true },
     services: {
       grafana: {
         url: '/grafana/',
@@ -68,14 +71,8 @@ vi.mock('../../config', () => ({
           gatewayArena: '/grafana/d/gateway-arena/gateway-arena-leaderboard',
         },
       },
-      logs: { url: '/logs/' },
     },
   },
-}));
-
-// Mock navigation
-vi.mock('../../utils/navigation', () => ({
-  observabilityPath: (url?: string) => url || '/observability',
 }));
 
 // Mock shared components
@@ -188,7 +185,34 @@ describe('OperationsDashboard', () => {
     expect(screen.getByText('Platform Overview')).toBeInTheDocument();
     expect(screen.getByText('Arena Benchmark')).toBeInTheDocument();
     expect(screen.getByText('Service Health')).toBeInTheDocument();
-    expect(screen.getByText('Logs Explorer')).toBeInTheDocument();
+  });
+
+  it('navigates to the Console logs page without opening an external link', async () => {
+    function CurrentPage() {
+      return <output>{useLocation().pathname}</output>;
+    }
+    vi.mocked(useAuth).mockReturnValue(createAuthMock('cpi-admin'));
+    renderWithProviders(
+      <>
+        <OperationsDashboard />
+        <CurrentPage />
+      </>,
+      { route: '/operations' }
+    );
+    fireEvent.click(await screen.findByRole('button', { name: 'Logs Explorer' }));
+    expect(screen.getByText('/logs')).toBeInTheDocument();
+  });
+
+  it('hides Logs Explorer when advanced screens are disabled', async () => {
+    const previous = config.features.enableAdvancedScreens;
+    try {
+      config.features.enableAdvancedScreens = false;
+      renderComponent();
+      await screen.findByText('Observability Dashboards');
+      expect(screen.queryByText('Logs Explorer')).not.toBeInTheDocument();
+    } finally {
+      config.features.enableAdvancedScreens = previous;
+    }
   });
 
   it('does NOT render a raw Prometheus link', async () => {

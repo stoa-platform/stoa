@@ -114,7 +114,6 @@ USER nginx
 
 # Default backend URLs (overridable via K8s env vars)
 ENV API_BACKEND_URL=http://control-plane-api:8000 \
-    LOGS_BACKEND_URL=http://opensearch-dashboards:5601 \
     GRAFANA_BACKEND_URL=http://grafana:3000 \
     PROMETHEUS_BACKEND_URL=http://prometheus:9090
 

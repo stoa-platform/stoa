@@ -21,7 +21,8 @@ import { apiService } from '../../services/api';
 import { CardSkeleton } from '@stoa/shared/components/Skeleton';
 import type { PlatformStatusResponse } from '../../types';
 import { config } from '../../config';
-import { observabilityPath } from '../../utils/navigation';
+import { isScreenEnabled } from '../../advancedScreens';
+import { logsPath, observabilityPath } from '../../utils/navigation';
 import { MetricCard } from '../../components/metrics/MetricCard';
 
 const AUTO_REFRESH_INTERVAL = 30_000; // 30 seconds
@@ -126,29 +127,17 @@ function DeploymentItem({ deployment }: { deployment: RecentDeployment }) {
 function QuickLinkButton({
   label,
   icon: Icon,
-  href,
   onClick,
 }: {
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-  href?: string;
-  onClick?: () => void;
+  onClick: () => void;
 }) {
   const cls =
     'inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-sm font-medium text-neutral-700 dark:text-neutral-300';
 
-  if (href) {
-    return (
-      <a href={href} target="_blank" rel="noopener noreferrer" className={cls}>
-        <Icon className="h-4 w-4" />
-        {label}
-        <ExternalLink className="h-3 w-3 text-muted" />
-      </a>
-    );
-  }
-
   return (
-    <button onClick={onClick} className={cls}>
+    <button type="button" onClick={onClick} className={cls}>
       <Icon className="h-4 w-4" />
       {label}
     </button>
@@ -485,11 +474,13 @@ export function OperationsDashboard() {
                 icon={Activity}
                 onClick={() => navigate(observabilityPath(dashboards.serviceHealth))}
               />
-              <QuickLinkButton
-                label="Logs Explorer"
-                icon={BarChart3}
-                href={config.services.logs.url}
-              />
+              {isScreenEnabled(logsPath()) && (
+                <QuickLinkButton
+                  label="Logs Explorer"
+                  icon={BarChart3}
+                  onClick={() => navigate(logsPath())}
+                />
+              )}
             </div>
           </div>
         </>

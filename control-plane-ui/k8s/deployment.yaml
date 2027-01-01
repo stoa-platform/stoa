@@ -67,8 +67,6 @@ spec:
               value: 'control-plane-ui'
             - name: VITE_API_URL
               value: 'https://api.gostoa.dev'
-            - name: LOGS_BACKEND_URL
-              value: 'http://opensearch-dashboards.stoa-system.svc.cluster.local:5601'
             - name: GRAFANA_BACKEND_URL
               value: 'http://grafana.stoa-system.svc.cluster.local:3000'
           securityContext:

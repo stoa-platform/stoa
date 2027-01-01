@@ -5,7 +5,7 @@
 set -e
 
 # 1. Nginx backend proxy config
-envsubst '${API_BACKEND_URL} ${LOGS_BACKEND_URL} ${GRAFANA_BACKEND_URL} ${PROMETHEUS_BACKEND_URL} ${DNS_RESOLVER}' \
+envsubst '${API_BACKEND_URL} ${GRAFANA_BACKEND_URL} ${PROMETHEUS_BACKEND_URL} ${DNS_RESOLVER}' \
   < /etc/nginx/custom-templates/default.conf.template \
   > /etc/nginx/conf.d/default.conf
 

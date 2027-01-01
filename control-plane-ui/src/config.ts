@@ -156,9 +156,6 @@ export const config = {
     prometheus: {
       url: import.meta.env.VITE_PROMETHEUS_URL || `https://prometheus.${BASE_DOMAIN}`,
     },
-    logs: {
-      url: import.meta.env.VITE_LOGS_URL || '/logs/',
-    },
   },
 
   // Feature Flags

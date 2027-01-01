@@ -31,7 +31,7 @@ server {
 
     # Security headers. nginx ignores these server-level add_header directives
     # in any location that defines its own add_header, so each such location
-    # below repeats them. /logs/ keeps its dedicated policy on purpose.
+    # below repeats them.
     add_header X-Content-Type-Options "nosniff" always;
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
     add_header Content-Security-Policy $console_csp always;
@@ -47,31 +47,9 @@ server {
     # Backend URLs resolved at request time (not startup) via variables
     # NEVER use static proxy_pass hostnames — nginx crashes if DNS fails at startup
     set $api_backend "${API_BACKEND_URL}";
-    set $logs_backend "${LOGS_BACKEND_URL}";
     # Note: GRAFANA_BACKEND_URL no longer used — Grafana served via monitoring/grafana ingress
     # Note: PROMETHEUS_BACKEND_URL no longer used — the console reads metrics through
     # control-plane-api (/v1/metrics), which authenticates the caller
-
-    # =========================================================================
-    # OpenSearch Dashboards proxy (STOA Logs — CAB-1114)
-    # Dashboards configured with server.basePath="/logs", rewriteBasePath=true
-    # =========================================================================
-    location /logs/ {
-        proxy_pass $logs_backend;
-        proxy_hide_header X-Frame-Options;
-        add_header Content-Security-Policy "frame-ancestors 'self' https://console.gostoa.dev" always;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header Cookie $http_cookie;
-        proxy_buffer_size 128k;
-        proxy_buffers 4 256k;
-        proxy_busy_buffers_size 256k;
-        proxy_connect_timeout 60s;
-        proxy_send_timeout 60s;
-        proxy_read_timeout 60s;
-    }
 
     # Grafana is served directly by the monitoring/grafana ingress (path: /grafana).
     # No proxy block needed here — the ingress routes /grafana/* to Grafana.

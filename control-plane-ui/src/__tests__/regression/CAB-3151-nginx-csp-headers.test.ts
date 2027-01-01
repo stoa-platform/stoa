@@ -11,8 +11,7 @@
  * `$upstream_addr`. Responses that nginx serves itself get the policy. Proxied
  * responses get an empty value, and nginx does not send a header with an
  * empty value. `/api/` therefore keeps the per-route policy set by
- * control-plane-api (CAB-2587), and `/logs/` keeps its dedicated
- * frame-ancestors policy.
+ * control-plane-api (CAB-2587).
  *
  * The policy allows no inline script and no inline style, so index.html loads
  * its theme script and splash screen styles from files in public/.
@@ -40,11 +39,10 @@ const STATIC_ASSETS = '~* \\.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot
 const SPA = '/';
 const RUNTIME_CONFIG = '= /runtime-config.js';
 const HEALTH = '/health';
-const LOGS = '/logs/';
 const API = '/api/';
 
 /** Locations that keep a dedicated header policy and must not be changed. */
-const DEDICATED_LOCATIONS = [LOGS, API];
+const DEDICATED_LOCATIONS = [API];
 /** Locations that define their own add_header and must repeat the security headers. */
 const HEADER_LOCATIONS = [SPA, RUNTIME_CONFIG, STATIC_ASSETS, HEALTH];
 
@@ -371,16 +369,26 @@ describe('regression/CAB-3151', () => {
   });
 
   describe('dedicated locations', () => {
-    it('/logs/ keeps its single frame-ancestors policy', () => {
-      const body = location(LOGS);
-      const headers = addHeaders(body);
-      expect(headers).toHaveLength(1);
-      expect(headers[0].name).toBe('Content-Security-Policy');
-      expect(headers[0].always).toBe(true);
-      expect(headers[0].value).toMatch(/^frame-ancestors 'self'/);
-      expect(headers[0].value).not.toContain(';');
-      expect(argsOf(body, 'proxy_hide_header')).toEqual([['X-Frame-Options']]);
-      expect(argsOf(body, 'proxy_pass')).toEqual([['$logs_backend']]);
+    it('serves /logs and /logs/ through the SPA without a redirect or a separate upstream', () => {
+      expect(LOCATIONS.map((l) => l.matcher)).toEqual(
+        expect.not.arrayContaining([expect.stringContaining('/logs')])
+      );
+      const spa = location(SPA);
+      expect(argsOf(spa, 'try_files')).toEqual([['$uri', '$uri/', '/index.html']]);
+      for (const directive of ['return', 'rewrite', 'proxy_pass']) {
+        expect(argsOf(SERVER_LEVEL, directive)).toEqual([]);
+        expect(argsOf(spa, directive)).toEqual([]);
+      }
+      expectSecurityHeaders(addHeaders(spa));
+    });
+
+    it.each([
+      'nginx.conf.template',
+      'docker-entrypoint.d/19-envsubst-custom.sh',
+      'Dockerfile',
+      'k8s/deployment.yaml',
+    ])('removes the logs upstream from %s', (file) => {
+      expect(readUiFile(file)).not.toMatch(/LOGS_BACKEND_URL|\$logs_backend/);
     });
 
     it('/api/ adds no header, so control-plane-api keeps its per-route CSP', () => {
@@ -393,14 +401,13 @@ describe('regression/CAB-3151', () => {
 
   describe('relayed backends', () => {
     // nginx does not authenticate anyone, so a relay opens its backend to every visitor.
-    it('relays requests to control-plane-api and OpenSearch Dashboards only', () => {
+    it('relays requests to control-plane-api only', () => {
       const variables = new Map(
         argsOf(SERVER_LEVEL, 'set').map(([name, value]): [string, string] => [name, value])
       );
       const relays = flatten(CONFIG).filter((d) => d.name.endsWith('_pass'));
       expect(relays.map((d) => variables.get(d.args[0]) ?? d.args[0]).sort()).toEqual([
         '${API_BACKEND_URL}',
-        '${LOGS_BACKEND_URL}',
       ]);
     });
   });

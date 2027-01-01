@@ -41,7 +41,7 @@ pub async fn a2a_handler(
     let bytes = &raw.0;
     let (request, tree) = match crate::mcp::strict::rest::<JsonRpcRequest>(bytes) {
         Ok(Some(request)) => request,
-        Err(response) => return response,
+        Err(response) => return *response,
         Ok(None) => {
             let id = crate::mcp::strict::id(bytes);
             let auth = user.and_then(|Extension(user)| {
@@ -221,7 +221,7 @@ async fn handle_tasks_send_with_headers(
     owner: &TaskOwner,
     tree: Option<&Exact>,
 ) -> (StatusCode, JsonRpcResponse) {
-    let params: TaskSendParams = match serde_json::from_value(request.params.clone()) {
+    let mut params: TaskSendParams = match serde_json::from_value(request.params.clone()) {
         Ok(p) => p,
         Err(e) => {
             return (
@@ -250,6 +250,25 @@ async fn handle_tasks_send_with_headers(
                 JsonRpcResponse::error(request.id.clone(), INVALID_PARAMS, "Invalid arguments"),
             );
         };
+        // A2A persists the input message in task history. Mask it along
+        // with both argument representations before binding or dispatch.
+        let cfg = crate::mcp::handlers::guardrails_for(state, &owner.tenant_id);
+        let mut arguments = arguments;
+        if cfg.pii_enabled {
+            let (found, masked) = crate::guardrails::PiiScanner::scan(arguments.value());
+            if found {
+                let Some(redacted) = arguments.redacted(masked).filter(|_| cfg.pii_redact) else {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        JsonRpcResponse::error(request.id.clone(), -32001, "Tool call rejected"),
+                    );
+                };
+                if let Part::Data { data } = &mut params.message.parts[index] {
+                    data["arguments"] = redacted.value().clone();
+                }
+                arguments = redacted;
+            }
+        }
         return handle_tool_bridge(
             state,
             registry,

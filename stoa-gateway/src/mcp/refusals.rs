@@ -70,8 +70,6 @@ impl InputRefusal {
     }
 }
 
-/// A2A and fallback targets have their own admissions outside the main
-/// handler. Record the canonical target and the effective arguments.
 pub(super) async fn mismatch(
     state: &AppState,
     auth: &AuthContext,
@@ -79,13 +77,51 @@ pub(super) async fn mismatch(
     arguments: &super::strict::ToolArguments,
 ) -> Response {
     let refusal = InputRefusal::TypeMismatch;
-    let response = refusal.response();
+    target_denial(
+        state,
+        auth,
+        tool,
+        arguments,
+        refusal.reason(),
+        refusal.response(),
+    )
+    .await
+}
+
+pub(super) async fn binding_denied(
+    state: &AppState,
+    auth: &AuthContext,
+    tool: &str,
+    arguments: &super::strict::ToolArguments,
+) {
+    use axum::response::IntoResponse;
+    target_denial(
+        state,
+        auth,
+        tool,
+        arguments,
+        "authorization_details_mismatch",
+        axum::http::StatusCode::FORBIDDEN.into_response(),
+    )
+    .await;
+}
+
+/// A2A and fallback targets have their own admissions outside the main
+/// handler. Record the canonical target and the effective arguments.
+async fn target_denial(
+    state: &AppState,
+    auth: &AuthContext,
+    tool: &str,
+    arguments: &super::strict::ToolArguments,
+    reason: &'static str,
+    response: Response,
+) -> Response {
     let call = ToolsCallRequest {
         name: tool.to_owned(),
         arguments: arguments.clone(),
     };
     match budgeted_journal(state, Some(auth), true) {
-        Some(journal) => append(journal, refusal.reason(), Some(auth), Some(call), response).await,
+        Some(journal) => append(journal, reason, Some(auth), Some(call), response).await,
         None => response,
     }
 }

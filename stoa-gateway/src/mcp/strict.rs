@@ -414,7 +414,7 @@ pub(crate) fn rpc(bytes: &[u8]) -> serde_json::Result<Rpc> {
     }
 }
 
-pub(crate) fn rest<T: DeserializeOwned>(bytes: &[u8]) -> Result<Option<(T, Exact)>, Response> {
+pub(crate) fn rest<T: DeserializeOwned>(bytes: &[u8]) -> Result<Option<(T, Exact)>, Box<Response>> {
     let tree = read(bytes).map_err(|e| {
         (
             axum::http::StatusCode::BAD_REQUEST,
@@ -427,7 +427,7 @@ pub(crate) fn rest<T: DeserializeOwned>(bytes: &[u8]) -> Result<Option<(T, Exact
     }
     Json::<T>::from_bytes(bytes)
         .map(|Json(t)| Some((t, tree)))
-        .map_err(IntoResponse::into_response)
+        .map_err(|error| Box::new(error.into_response()))
 }
 
 /// Keep axum's request size limit and JSON media type requirement without
@@ -461,5 +461,46 @@ impl<S: Send + Sync> axum::extract::FromRequest<S> for JsonBytes {
             .await
             .map(Self)
             .map_err(IntoResponse::into_response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn regression_strict_long_keys_escapes_and_depth() {
+        let keys = (0..10000)
+            .map(|i| format!(r#""k{i}":{i}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let key = r#"\u0061"#.repeat(20000);
+        let raw = format!(r#"{{{keys},"{key}":1,"{}":2}}"#, "a".repeat(20000));
+        assert!(read(raw.as_bytes()).unwrap().ambiguous());
+        for n in [125, 126, 127, 128, 129] {
+            let raw = format!("{}1e+2{}", "[".repeat(n), "]".repeat(n));
+            assert_eq!(
+                read(raw.as_bytes()).is_ok(),
+                serde_json::from_str::<Value>(&raw).is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn regression_strict_number_cursor_and_redaction() {
+        let body = br#"{"id":34,"params":{"arguments":{"a":"123,\":-4,\u0034","z":[1e+2,-0]}}}"#;
+        let Rpc::Single(Ok((_, args))) = rpc(body).unwrap() else {
+            panic!("expected a call")
+        };
+        assert_eq!(
+            serde_json::to_string(&args).unwrap(),
+            r#"{"a":"123,\":-4,4","z":[1e+2,-0]}"#
+        );
+        let mut masked = args.value().clone();
+        masked["z"][0] = Value::String("[REDACTED]".into());
+        let next = args.redacted(masked).unwrap();
+        assert!(!serde_json::to_string(&next).unwrap().contains("1e+2"));
+        assert!(ToolArguments::bind(Value::Null, Exact::Bool(true)).is_none());
+        assert!(args.redacted(Value::Null).is_none());
     }
 }

@@ -80,6 +80,10 @@ and `autoscaling.enabled: false`.
 Send one header of 1–256 visible ASCII characters. Each key is scoped to tenant,
 subject, client and canonical tool. The store receives hashes of this identity
 and the arguments. Different arguments conflict in every retained state.
+The [issuer digest rule and rollout procedure](mcp-tool-authorization.md)
+apply to these arguments. Changing `100.00` to `100.0` conflicts even when
+the amounts are numerically equal. Drain keyed calls before the upgrade
+and reconcile conflicts before considering a new key.
 Each request passes authorization before lookup. Replay checks the tool's
 caller policy again. Waiting does not refresh
 the JWT or re-fetch tool permissions. A revocation or JWT expiry during that

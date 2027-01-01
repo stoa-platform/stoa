@@ -91,23 +91,23 @@ impl SemanticCache {
     }
 
     /// Generate cache key from tool name, tenant, and arguments
-    fn cache_key(tool_name: &str, tenant_id: &str, args: &impl serde::Serialize) -> String {
+    fn cache_key(tool_name: &str, tenant_id: &str, args: &impl serde::Serialize) -> Option<String> {
         let mut hasher = DefaultHasher::new();
         // Canonical JSON representation for consistent hashing
-        let args_str = serde_json::to_string(args).unwrap_or_default();
+        let args_str = serde_json::to_string(args).ok()?;
         args_str.hash(&mut hasher);
         let args_hash = hasher.finish();
 
         // Length-prefix both components: ("a:b", "c") and ("a", "b:c")
         // must never address the same entry, even with identical arguments.
-        format!(
+        Some(format!(
             "{}:{}{}:{}:{:016x}",
             tenant_id.len(),
             tenant_id,
             tool_name.len(),
             tool_name,
             args_hash
-        )
+        ))
     }
 
     /// Check if a tool is cacheable based on annotations
@@ -125,7 +125,7 @@ impl SemanticCache {
         tenant_id: &str,
         args: &impl serde::Serialize,
     ) -> Option<CachedResponse> {
-        let key = Self::cache_key(tool_name, tenant_id, args);
+        let key = Self::cache_key(tool_name, tenant_id, args)?;
 
         match self.cache.get(&key).await {
             Some(cached) => {
@@ -159,7 +159,9 @@ impl SemanticCache {
         args: &impl serde::Serialize,
         result: Value,
     ) {
-        let key = Self::cache_key(tool_name, tenant_id, args);
+        let Some(key) = Self::cache_key(tool_name, tenant_id, args) else {
+            return;
+        };
 
         let cached = CachedResponse {
             result,
@@ -186,7 +188,9 @@ impl SemanticCache {
         result: Value,
         ttl: Duration,
     ) {
-        let key = Self::cache_key(tool_name, tenant_id, args);
+        let Some(key) = Self::cache_key(tool_name, tenant_id, args) else {
+            return;
+        };
 
         let cached = CachedResponse {
             result,
@@ -203,7 +207,9 @@ impl SemanticCache {
 
     /// Invalidate a specific cache entry
     pub async fn invalidate(&self, tool_name: &str, tenant_id: &str, args: &impl serde::Serialize) {
-        let key = Self::cache_key(tool_name, tenant_id, args);
+        let Some(key) = Self::cache_key(tool_name, tenant_id, args) else {
+            return;
+        };
         self.cache.invalidate(&key).await;
         debug!(key = %key, "Cache entry invalidated");
     }

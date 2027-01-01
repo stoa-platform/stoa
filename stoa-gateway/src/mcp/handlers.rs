@@ -256,6 +256,23 @@ impl AuthContext {
     }
 }
 
+pub(crate) fn guardrails_for(
+    state: &AppState,
+    tenant: &str,
+) -> crate::guardrails::GuardrailsConfig {
+    let global_guardrails_cfg = crate::guardrails::GuardrailsConfig {
+        pii_enabled: state.config.guardrails_pii_enabled,
+        pii_redact: state.config.guardrails_pii_redact,
+        injection_enabled: state.config.guardrails_injection_enabled,
+        content_filter_enabled: state.config.guardrails_content_filter_enabled,
+        prompt_guard_enabled: state.config.prompt_guard_enabled,
+        prompt_guard_action: state.config.prompt_guard_action,
+    };
+    state
+        .guardrail_policy_store
+        .resolve(tenant, &global_guardrails_cfg)
+}
+
 /// Authorize A2A using the same identity, CP permissions, allowlists and OPA policy as MCP.
 pub(crate) async fn request_tool_context(
     state: &AppState,
@@ -298,6 +315,7 @@ pub(crate) async fn request_tool_context(
         ));
     }
     if !auth.allows_tool_call(tool.as_ref(), arguments) {
+        refusals::binding_denied(state, &auth, tool.name(), arguments).await;
         return Err((StatusCode::FORBIDDEN, "Tool call not authorized"));
     }
     Ok((ctx, tool))
@@ -646,6 +664,7 @@ impl FallbackAuthorizer for FallbackRequestAuthorizer<'_> {
             return Err(refusals::InputRefusal::TypeMismatch.reason().into());
         }
         if !self.auth.allows_tool_call(tool, arguments) {
+            refusals::binding_denied(self.state, self.auth, tool.name(), arguments).await;
             return Err("Tool call not authorized".into());
         }
         Ok(())
@@ -930,7 +949,7 @@ pub async fn mcp_rest_tools_invoke(
     let (request, tree) = match super::strict::rest::<InvokeMessage>(&request.0) {
         Ok(Some(request)) => request,
         Ok(None) => return duplicate_body(&state, &headers, sender).await,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let request = match request {
         InvokeMessage::Call(request) => request,
@@ -1236,7 +1255,7 @@ pub async fn mcp_tools_call(
     let (request, tree) = match super::strict::rest::<WireCall>(&request.0) {
         Ok(Some(request)) => request,
         Ok(None) => return duplicate_body(&state, &headers, sender).await,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     let Some(arguments) = tree.arguments(request.arguments) else {
         return StatusCode::BAD_REQUEST.into_response();
@@ -1740,17 +1759,7 @@ async fn mcp_tools_call_inner(
         guardrails.reason = tracing::field::Empty,
     )
     .entered();
-    let global_guardrails_cfg = crate::guardrails::GuardrailsConfig {
-        pii_enabled: state.config.guardrails_pii_enabled,
-        pii_redact: state.config.guardrails_pii_redact,
-        injection_enabled: state.config.guardrails_injection_enabled,
-        content_filter_enabled: state.config.guardrails_content_filter_enabled,
-        prompt_guard_enabled: state.config.prompt_guard_enabled,
-        prompt_guard_action: state.config.prompt_guard_action,
-    };
-    let guardrails_cfg = state
-        .guardrail_policy_store
-        .resolve(&auth.tenant_id, &global_guardrails_cfg);
+    let guardrails_cfg = guardrails_for(&state, &auth.tenant_id);
     // Track guardrail action for X-Stoa-Guardrail response header
     let mut guardrail_action: Option<&str> = None;
     let (guardrails_outcome, guardrail_metric_events) =

@@ -848,7 +848,106 @@ async fn regression_a2_fallback_schema_and_exact_authorization() {
             }
             _ => assert_eq!(s, 500, "{b}"),
         }
+        let records = journal_records(f.state.config.decisions_dir.as_deref().unwrap());
+        let target: Vec<_> = records
+            .iter()
+            .filter(|r| r["tool"] == "echo_tool")
+            .collect();
+        if mode != "exact" {
+            assert_eq!(target.len(), 1);
+            assert_eq!(
+                target[0]["reason"],
+                if mode == "string" {
+                    TYPE
+                } else {
+                    "authorization_details_mismatch"
+                }
+            );
+            assert_eq!(target[0]["args_sha256"], hash);
+        }
         idle(&f);
         f.server.verify().await;
     }
+}
+
+#[tokio::test]
+async fn regression_a2_a2a_redacts_history_and_dispatch() {
+    let mut f = rar(true, 1).await;
+    f.state.config.guardrails_pii_enabled = true;
+    f.state.config.guardrails_pii_redact = true;
+    let token = signed(
+        &f,
+        "f60f38ed23d36c7d55b64fa82ed870f3f03a30a7ad33386dfd28618bd0e2e358",
+    );
+    let raw = r#"{"jsonrpc":"2.0","id":9,"method":"tasks/send","params":{"id":"a","message":{"role":"user","parts":[{"type":"data","data":{"tool":"echo_tool","arguments":{"amount":1e2,"who":"sample@example.test"}}}]}}}"#;
+    let (s, b) = f.post_with_tenants("/a2a", Some(&token), raw, &[]).await;
+    assert_eq!(s, 200);
+    assert!(!b.to_string().contains("example.test"));
+    assert_eq!(
+        upstream(&f).await[0].body,
+        br#"{"amount":1e2,"who":"[REDACTED]"}"#
+    );
+    f.server.verify().await;
+}
+
+#[tokio::test]
+async fn regression_a2_duplicate_after_matching_entry_and_unrelated_claim() {
+    let f = rar(true, 1).await;
+    let first = format!(
+        r#"{{"type":"mcp_tool_call","tool":"echo_tool","args_sha256":"{}"}}"#,
+        NUMBERS[4].1
+    );
+    let token = mint(
+        &f,
+        &format!(r#""authorization_details":[{first},{{"type":"other","a":{{"b":1,"b":1}}}}]"#),
+    );
+    assert_eq!(
+        keyed(&f, REST, &token, &amount("100.00"), "bad").await.0,
+        401
+    );
+    idle(&f);
+    let token = mint(
+        &f,
+        &format!(r#""authorization_details":[{first}],"other":{{"x":1,"x":2}}"#),
+    );
+    assert_eq!(
+        keyed(&f, REST, &token, &amount("100.00"), "good").await.0,
+        200
+    );
+    f.server.verify().await;
+}
+
+#[tokio::test]
+async fn regression_a2_batch_reserved_and_limits() {
+    let f = rar(false, 0).await;
+    let token = f.token(json!({}));
+    let batch = r#"[{"jsonrpc":"2.0","method":"ping","id":"a,]"},{"id":3,"params":{"$serde_json::private::RawValue":"{"}},{"id":{"x":1,"x":2},"method":"ping"}]"#;
+    let (_, b) = f.post_with_tenants("/mcp", Some(&token), batch, &[]).await;
+    assert_eq!(b[0]["id"], "a,]");
+    assert_eq!(b[1]["id"], 3);
+    assert_eq!(b[2]["id"], Value::Null);
+    for i in [1, 2] {
+        rpc_error(&b[i], -32600, DUP);
+    }
+    let large = amount(&format!(r#""{}""#, "a".repeat(2 * 1024 * 1024)));
+    for (uri, body) in [(REST, large.clone()), ("/mcp", rpc(&large))] {
+        assert_eq!(keyed(&f, uri, &token, &body, "large").await.0, 413);
+    }
+    idle(&f);
+    f.server.verify().await;
+}
+
+#[tokio::test]
+async fn regression_a2_a2a_rewritten_digest_journals_exact_denial() {
+    let f = rar(true, 0).await;
+    let token = signed(&f, NUMBERS[14].1);
+    let raw = r#"{"jsonrpc":"2.0","id":9,"method":"tasks/send","params":{"id":"a","message":{"role":"user","parts":[{"type":"data","data":{"tool":"echo_tool","arguments":{"amount":100.00}}}]}}}"#;
+    let (s, _) = f.post_with_tenants("/a2a", Some(&token), raw, &[]).await;
+    assert_eq!(s, 403);
+    let records = journal_records(f.state.config.decisions_dir.as_deref().unwrap());
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0]["reason"], "authorization_details_mismatch");
+    assert_eq!(records[0]["args_sha256"], NUMBERS[4].1);
+    idle(&f);
+    f.server.verify().await;
 }

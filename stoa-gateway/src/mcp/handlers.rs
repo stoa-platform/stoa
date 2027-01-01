@@ -87,7 +87,7 @@ pub enum ToolContent {
 
 /// Identity used by every MCP transport. Only validated claims can populate it.
 #[derive(Clone)]
-pub(super) struct AuthContext {
+pub(crate) struct AuthContext {
     acr: Option<Acr>,
     auth_time: Option<i64>,
     authorization_details: Option<Value>,
@@ -671,7 +671,7 @@ async fn tool_auth_context(
     verified_tool_auth_context(state, sender.into_user())
 }
 
-pub(super) fn verified_tool_auth_context(
+pub(crate) fn verified_tool_auth_context(
     state: &AppState,
     user: crate::auth::middleware::AuthenticatedUser,
 ) -> Result<AuthContext, AuthError> {
@@ -869,6 +869,17 @@ pub async fn mcp_rest_tools_list(
     Json(tools).into_response()
 }
 
+async fn duplicate_body(
+    state: &AppState,
+    headers: &HeaderMap,
+    sender: Option<Extension<VerifiedSender>>,
+) -> Response {
+    match tool_auth_context(state, headers, sender).await {
+        Ok(auth) => refusals::duplicate(state, &auth).await,
+        Err(error) => refusals::auth(state, error.1, None, auth_failure(error)).await,
+    }
+}
+
 /// POST /mcp/v1/tools/invoke — REST-style tool invocation
 ///
 /// Accepts `{"tool": "name", "arguments": {...}}` and delegates to the
@@ -887,8 +898,13 @@ pub async fn mcp_rest_tools_invoke(
     State(state): State<AppState>,
     sender: Option<Extension<VerifiedSender>>,
     headers: HeaderMap,
-    Json(request): Json<InvokeMessage>,
+    request: crate::mcp::strict::JsonBytes,
 ) -> impl IntoResponse {
+    let request = match super::strict::rest::<InvokeMessage>(&request.0) {
+        Ok(Some(request)) => request,
+        Ok(None) => return duplicate_body(&state, &headers, sender).await,
+        Err(response) => return response,
+    };
     let request = match request {
         InvokeMessage::Call(request) => request,
         InvokeMessage::Reply {
@@ -915,7 +931,7 @@ pub async fn mcp_rest_tools_invoke(
         name: request.tool,
         arguments: request.arguments,
     };
-    mcp_tools_call(State(state), sender, headers, Json(call_request)).await
+    rest_call(state, sender, headers, call_request).await
 }
 
 /// POST /mcp/tools/list - List available tools
@@ -1184,7 +1200,21 @@ pub async fn mcp_tools_call(
     State(state): State<AppState>,
     sender: Option<Extension<VerifiedSender>>,
     headers: HeaderMap,
-    Json(request): Json<ToolsCallRequest>,
+    request: crate::mcp::strict::JsonBytes,
+) -> Response {
+    let request = match super::strict::rest::<ToolsCallRequest>(&request.0) {
+        Ok(Some(request)) => request,
+        Ok(None) => return duplicate_body(&state, &headers, sender).await,
+        Err(response) => return response,
+    };
+    rest_call(state, sender, headers, request).await
+}
+
+async fn rest_call(
+    state: AppState,
+    sender: Option<Extension<VerifiedSender>>,
+    headers: HeaderMap,
+    request: ToolsCallRequest,
 ) -> Response {
     let auth = match sender
         .map(|Extension(s)| verified_tool_auth_context(&state, s.into_user()))

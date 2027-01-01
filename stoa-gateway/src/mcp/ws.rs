@@ -31,12 +31,13 @@ use crate::auth::{
     middleware::AuthError,
     tenant::{authorization_deadline, is_identity_header, request_identity, require_tenant},
 };
-use crate::mcp::handlers::extract_auth_context;
+use crate::mcp::handlers::{extract_auth_context, AuthContext};
 use crate::mcp::pending_requests::{PendingRequestTracker, ServerRequestResult};
 use crate::mcp::session::{Session, SessionOwner};
 use crate::mcp::sse::{
     extract_bearer_token, process_single_request, JsonRpcRequest, JsonRpcResponse, SseQueryParams,
 };
+use crate::mcp::strict::{self, Rpc};
 use crate::metrics;
 use crate::state::AppState;
 
@@ -318,39 +319,37 @@ async fn close_authorization(socket: &mut WebSocket, reason: &'static str) {
 }
 
 /// Handle a single inbound text message (JSON-RPC request, response, or batch).
-async fn handle_ws_text_message(
+pub(super) async fn handle_ws_text_message(
     text: &str,
     state: &AppState,
     headers: &HeaderMap,
     session_id: &str,
 ) -> Result<Option<String>, String> {
-    let parsed: Result<Value, _> = serde_json::from_str(text);
+    let parsed = strict::rpc(text.as_bytes());
     let authorized = extract_auth_context(state, headers).await.and_then(|auth| {
         state
             .session_manager
             .touch_owned(session_id, SessionOwner::from_auth(&auth))
-            .then_some(())
+            .then_some(auth)
             .ok_or((StatusCode::FORBIDDEN, "Session owner mismatch"))
     });
-    if let Err((_, message)) = authorized {
-        let response = match &parsed {
-            Ok(Value::Array(items)) => serde_json::to_string(
-                &items
-                    .iter()
-                    .map(|item| JsonRpcResponse::error(item.get("id").cloned(), -32001, message))
-                    .collect::<Vec<_>>(),
-            ),
-            _ => serde_json::to_string(&JsonRpcResponse::error(
-                parsed
-                    .as_ref()
-                    .ok()
-                    .and_then(|value| value.get("id").cloned()),
-                -32001,
-                message,
-            )),
+    let auth = authorized.map_err(|(_, message)| {
+        let error = |item: &strict::Item| {
+            let id = match item {
+                Ok(v) => v.get("id").cloned(),
+                Err(id) => id.clone(),
+            };
+            JsonRpcResponse::error(id, -32001, message)
         };
-        return Err(response.unwrap_or_default());
-    }
+        match &parsed {
+            Ok(Rpc::Batch(items)) => {
+                serde_json::to_string(&items.iter().map(error).collect::<Vec<_>>())
+            }
+            Ok(Rpc::Single(item)) => serde_json::to_string(&error(item)),
+            Err(_) => serde_json::to_string(&JsonRpcResponse::error(None, -32001, message)),
+        }
+        .unwrap_or_default()
+    })?;
     metrics::track_ws_message("inbound", "request");
 
     let params = SseQueryParams {
@@ -358,12 +357,16 @@ async fn handle_ws_text_message(
     };
 
     match parsed {
-        Ok(Value::Array(arr)) => {
-            let response = handle_ws_batch(arr, state, headers, &params).await;
+        Ok(Rpc::Batch(arr)) => {
+            let response = handle_ws_batch(arr, state, headers, &params, &auth).await;
             metrics::track_ws_message("outbound", "batch_response");
             Ok(Some(serde_json::to_string(&response).unwrap_or_default()))
         }
-        Ok(value) => {
+        Ok(Rpc::Single(Err(id))) => {
+            let response = super::sse::duplicate_reply(state, &auth, id).await;
+            Ok(Some(serde_json::to_string(&response).unwrap_or_default()))
+        }
+        Ok(Rpc::Single(Ok(value))) => {
             if is_server_request_response(&value)
                 && try_resolve_response(&value, &state.pending_requests, session_id)
             {
@@ -401,13 +404,21 @@ async fn handle_ws_text_message(
 
 /// Handle a JSON-RPC batch request over WebSocket.
 async fn handle_ws_batch(
-    items: Vec<Value>,
+    items: Vec<strict::Item>,
     state: &AppState,
     headers: &HeaderMap,
     params: &SseQueryParams,
+    auth: &AuthContext,
 ) -> Vec<JsonRpcResponse> {
     let mut responses = Vec::with_capacity(items.len());
     for item in items {
+        let item = match item {
+            Ok(v) => v,
+            Err(id) => {
+                responses.push(super::sse::duplicate_reply(state, auth, id).await);
+                continue;
+            }
+        };
         match serde_json::from_value::<JsonRpcRequest>(item) {
             Ok(req) => {
                 let resp = process_single_request(state, headers, params, req).await;

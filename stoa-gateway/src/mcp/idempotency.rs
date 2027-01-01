@@ -92,7 +92,10 @@ const HASH_ERROR: Refusal = (
     "Cannot hash tool call",
 );
 
-pub(crate) struct Store(Backend);
+pub(crate) struct Store(
+    Backend,
+    #[cfg(test)] pub(super) std::sync::atomic::AtomicUsize,
+);
 
 enum Backend {
     Unconfigured,
@@ -227,7 +230,11 @@ impl Store {
             None => Backend::Unconfigured,
             _ => return Err("STOA_IDEMPOTENCY_STORE must be postgres, memory or unset"),
         };
-        Ok(Self(backend))
+        Ok(Self(
+            backend,
+            #[cfg(test)]
+            Default::default(),
+        ))
     }
 
     pub(crate) fn new(config: &Config) -> Result<Self, &'static str> {
@@ -258,6 +265,8 @@ impl Store {
         tool: &str,
         arguments: &Value,
     ) -> Result<Lookup<'_>, Refusal> {
+        #[cfg(test)]
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut keys = headers.get_all(HEADER).iter();
         let raw = keys.next().ok_or(INVALID)?.as_bytes();
         if keys.next().is_some()

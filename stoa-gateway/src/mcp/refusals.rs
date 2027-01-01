@@ -16,7 +16,7 @@ use axum::{
     http::{Method, Request},
     response::Response,
 };
-use serde_json::{json, Value};
+use serde_json::json;
 
 use super::handlers::{
     verified_tool_auth_context, AuthContext, InvokeMessage, ToolsCallRequest, DECISION_HEADER,
@@ -45,24 +45,55 @@ pub(crate) fn auth_reason(message: &str) -> &'static str {
     }
 }
 
-/// The tool call in a JSON-RPC body. A batch refused as a whole gets one record,
-/// which names the tool only when the batch holds a single call.
-pub(super) fn rpc_tool_call(body: &Value) -> Option<ToolsCallRequest> {
-    let parse = |request: &Value| {
+#[derive(Clone, Copy)]
+pub(super) enum InputRefusal {
+    Duplicate,
+}
+
+impl InputRefusal {
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Duplicate => "duplicate_json_key",
+        }
+    }
+    pub(super) fn response(self) -> Response {
+        use axum::response::IntoResponse;
+        let mut response = (
+            axum::http::StatusCode::BAD_REQUEST,
+            axum::Json(json!({"reason":self.reason()})),
+        )
+            .into_response();
+        response.extensions_mut().insert(self);
+        response
+    }
+}
+
+pub(super) async fn duplicate(state: &AppState, auth: &AuthContext) -> Response {
+    let refusal = InputRefusal::Duplicate;
+    let response = refusal.response();
+    match budgeted_journal(state, Some(auth), true) {
+        Some(journal) => append(journal, refusal.reason(), Some(auth), None, response).await,
+        None => response,
+    }
+}
+
+/// A refused batch has a reliable tool only for one unambiguous call.
+pub(super) fn rpc_tool_call(batch: &[super::strict::Item]) -> Option<ToolsCallRequest> {
+    let mut calls = batch.iter().filter_map(|item| {
+        let Ok(request) = item else {
+            return Some(ToolsCallRequest::default());
+        };
         let params = (request["method"] == "tools/call").then(|| &request["params"])?;
         Some(ToolsCallRequest {
             name: params["name"].as_str().unwrap_or_default().to_owned(),
             arguments: params.get("arguments").cloned().unwrap_or(json!({})),
         })
-    };
-    let Some(batch) = body.as_array() else {
-        return parse(body);
-    };
-    let mut calls = batch.iter().filter_map(parse);
+    });
     let first = calls.next()?;
-    Some(match calls.next() {
-        None => first,
-        Some(_) => ToolsCallRequest::default(),
+    Some(if calls.next().is_some() {
+        ToolsCallRequest::default()
+    } else {
+        first
     })
 }
 
@@ -77,9 +108,9 @@ async fn rest_tool_call(path: &str, body: Body) -> Option<ToolsCallRequest> {
 
 pub(crate) fn parse_rest_call(path: &str, body: &[u8]) -> Option<ToolsCallRequest> {
     if path == "/mcp/tools/call" {
-        return serde_json::from_slice(body).ok();
+        return super::strict::rest(body).ok()?;
     }
-    match serde_json::from_slice(body).ok()? {
+    match super::strict::rest(body).ok()?? {
         InvokeMessage::Call(call) => Some(ToolsCallRequest {
             name: call.tool,
             arguments: call.arguments,

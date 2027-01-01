@@ -34,6 +34,8 @@ pub struct PendingRequestTracker {
     /// Maps `(session_id, request_id)` to the oneshot sender that resolves the request.
     pending: RwLock<HashMap<(String, String), oneshot::Sender<ServerRequestResult>>>,
     /// Monotonically increasing counter for generating unique server request IDs.
+    #[cfg(test)]
+    pub(super) registrations: AtomicU64,
     next_id: AtomicU64,
 }
 
@@ -41,6 +43,8 @@ impl PendingRequestTracker {
     pub fn new() -> Self {
         Self {
             pending: RwLock::new(HashMap::new()),
+            #[cfg(test)]
+            registrations: Default::default(),
             next_id: AtomicU64::new(1),
         }
     }
@@ -63,6 +67,8 @@ impl PendingRequestTracker {
     ) -> oneshot::Receiver<ServerRequestResult> {
         let (tx, rx) = oneshot::channel();
         let key = (session_id.to_string(), request_id.to_string());
+        #[cfg(test)]
+        self.registrations.fetch_add(1, Ordering::Relaxed);
         self.pending.write().insert(key, tx);
         debug!(
             session_id = %session_id,

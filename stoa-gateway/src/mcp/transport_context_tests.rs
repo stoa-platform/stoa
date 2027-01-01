@@ -5450,6 +5450,7 @@ mod human_approval {
     }
 
     mod numeric_acr;
+    mod strict;
 
     async fn protected(approval: bool, posts: u64) -> Fixture {
         let step_up = json!({"required_acr":"2", "max_auth_age_secs":300});
@@ -6354,7 +6355,7 @@ async fn post_raw(
 fn send_raw(
     fixture: &Fixture,
     request: axum::http::request::Builder,
-    body: &Value,
+    body: &impl ToString,
 ) -> impl std::future::Future<Output = (u16, axum::http::HeaderMap, Value)> + 'static {
     let call = crate::build_router(fixture.state.clone())
         .oneshot(request.body(Body::from(body.to_string())).unwrap());

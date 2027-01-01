@@ -35,8 +35,31 @@ pub async fn a2a_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     user: Option<Extension<AuthenticatedUser>>,
-    Json(request): Json<JsonRpcRequest>,
+    raw: crate::mcp::strict::JsonBytes,
 ) -> impl IntoResponse {
+    let bytes = &raw.0;
+    let request = match crate::mcp::strict::rest::<JsonRpcRequest>(bytes) {
+        Ok(Some(request)) => request,
+        Err(response) => return response,
+        Ok(None) => {
+            let id = crate::mcp::strict::id(bytes);
+            let auth = user.and_then(|Extension(user)| {
+                crate::mcp::handlers::verified_tool_auth_context(&state, user).ok()
+            });
+            let Some(auth) = auth else {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    Json(JsonRpcResponse::error(
+                        id.unwrap_or_default(),
+                        -32001,
+                        "Authentication required",
+                    )),
+                )
+                    .into_response();
+            };
+            return Json(crate::mcp::sse::duplicate_reply(&state, &auth, id).await).into_response();
+        }
+    };
     let Some(ref registry) = state.a2a_registry else {
         return (
             StatusCode::SERVICE_UNAVAILABLE,

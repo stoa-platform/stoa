@@ -228,6 +228,10 @@ impl JwtValidator {
         validation.set_issuer(&[self.oidc_provider.issuer_url()]);
         validation.set_audience(&[mcp_audience.unwrap_or_else(|| self.oidc_provider.audience())]);
 
+        // Inspect the signed bytes on both the regular and A1 challenge paths.
+        if !crate::mcp::strict::valid_details(token) {
+            return Err(JwtError::DecodeError("Invalid token".into()));
+        }
         // Decode and validate
         let token_data =
             decode::<T>(token, &decoding_key, &validation).map_err(|e| match e.kind() {

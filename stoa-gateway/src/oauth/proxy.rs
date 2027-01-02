@@ -14,8 +14,9 @@
 
 use axum::{
     body::Bytes,
-    extract::State,
-    http::{HeaderMap, StatusCode},
+    extract::{rejection::BytesRejection, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
+    middleware::Next,
     response::{IntoResponse, Response},
     Json,
 };
@@ -28,122 +29,18 @@ use crate::state::AppState;
 
 /// POST /oauth/token
 ///
-/// Transparent proxy to Keycloak token endpoint.
-/// Forwards body as-is, returns Keycloak response as-is.
+/// Relays the body and `Basic` client credentials to the Keycloak token endpoint.
 ///
 /// When the request contains `client_assertion` + `client_assertion_type` (RFC 7523),
-/// the gateway validates the assertion format and claims before forwarding to Keycloak.
+/// the gateway validates the assertion format before forwarding to Keycloak.
 /// Keycloak performs the actual signature verification using the client's registered JWKS.
 #[instrument(name = "oauth.token_proxy", skip_all, fields(otel.kind = "client"))]
 pub async fn token_proxy(
     State(state): State<AppState>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response {
-    let config = &state.config;
-
-    // RFC 7523: Detect and validate JWT Bearer client assertion (private_key_jwt)
-    // Parse early for format validation + observability; Keycloak handles signature verification.
-    match client_auth::parse_client_assertion(&body) {
-        Ok(Some(assertion)) => {
-            let client_id = if assertion.client_id.is_empty() {
-                "(from JWT iss)"
-            } else {
-                &assertion.client_id
-            };
-            info!(
-                client_id = %client_id,
-                auth_method = "private_key_jwt",
-                "Token request using JWT Bearer client authentication (RFC 7523)"
-            );
-        }
-        Ok(None) => {
-            // Standard auth (client_secret_basic, client_secret_post, or none/public)
-            debug!("Token request using standard client authentication");
-        }
-        Err(e) => {
-            warn!(error = %e, "Invalid client_assertion in token request");
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error": "invalid_client",
-                    "error_description": format!("Client assertion validation failed: {}", e)
-                })),
-            )
-                .into_response();
-        }
-    }
-
-    let keycloak_url = match config.keycloak_backend_url() {
-        Some(url) => url.trim_end_matches('/'),
-        None => {
-            warn!("Keycloak URL not configured — cannot proxy token request");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "server_error", "error_description": "Identity provider not configured"})),
-            )
-                .into_response();
-        }
-    };
-    let realm = config.keycloak_realm.as_deref().unwrap_or("stoa");
-    let token_url = format!(
-        "{}/realms/{}/protocol/openid-connect/token",
-        keycloak_url, realm
-    );
-
-    debug!(url = %token_url, "Proxying token request to Keycloak");
-
-    let client = state.http_client.clone();
-    let via_value = build_via_value();
-
-    // Forward content-type from original request (axum HeaderMap uses http 1.x)
-    let content_type = headers
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/x-www-form-urlencoded")
-        .to_string();
-
-    // Wrap the Keycloak call with circuit breaker + retry
-    let result = with_keycloak_resilience(&state.circuit_breakers, "oauth-token", || {
-        let c = client.clone();
-        let url = token_url.clone();
-        let ct = content_type.clone();
-        let b = body.clone();
-        let via = via_value;
-        async move {
-            c.post(&url)
-                .header("content-type", ct)
-                .header("Via", via)
-                .body(b.to_vec())
-                .send()
-                .await
-                .map_err(|e| e.to_string())
-        }
-    })
-    .await;
-
-    match result {
-        Ok(resp) => {
-            let status = resp.status();
-            let resp_content_type = resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("application/json")
-                .to_string();
-            let body = resp.bytes().await.unwrap_or_default();
-            let mut response = (status, body).into_response();
-            if let Ok(ct_val) = resp_content_type.parse() {
-                response.headers_mut().insert("content-type", ct_val);
-            }
-            response
-        }
-        Err((status, msg)) => (
-            status,
-            Json(json!({"error": "server_error", "error_description": msg})),
-        )
-            .into_response(),
-    }
+    relay_client_request(&state, &headers, body, &TOKEN_RELAY).await
 }
 
 /// POST /oauth/par
@@ -152,48 +49,198 @@ pub async fn token_proxy(
 /// Proxies PAR requests to Keycloak, enabling FAPI 2.0 clients to push
 /// authorization parameters server-to-server before redirecting the user agent.
 /// Returns a `request_uri` that the client uses in the authorization request.
-pub async fn par_proxy(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    let config = &state.config;
+/// Client authentication follows the same rules as the token endpoint (RFC 9126 §2).
+pub async fn par_proxy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
+    relay_client_request(&state, &headers, body, &PAR_RELAY).await
+}
 
-    let keycloak_url = match config.keycloak_backend_url() {
-        Some(url) => url.trim_end_matches('/'),
-        None => {
-            warn!("Keycloak URL not configured — cannot proxy PAR request");
-            return (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error": "server_error", "error_description": "Identity provider not configured"})),
-            )
-                .into_response();
-        }
+/// What differs between the two relayed endpoints.
+struct Relay {
+    operation: &'static str,
+    /// Path below `/realms/{realm}/protocol/openid-connect`.
+    path: &'static str,
+    /// Check the RFC 7523 assertion format before forwarding.
+    check_assertion: bool,
+}
+
+const TOKEN_RELAY: Relay = Relay {
+    operation: "oauth-token",
+    path: "token",
+    check_assertion: true,
+};
+
+const PAR_RELAY: Relay = Relay {
+    operation: "oauth-par",
+    path: "ext/par/request",
+    check_assertion: false,
+};
+
+/// Whether `path` is an endpoint that receives client credentials and returns tokens
+/// or request URIs.
+pub(crate) fn is_relay_path(path: &str) -> bool {
+    matches!(path, "/oauth/token" | "/oauth/par")
+}
+
+/// Forbid caching of every relay response, success or error (RFC 6749 §5.1).
+///
+/// Must be the outermost layer, to cover requests rejected by another middleware.
+pub(crate) async fn no_store_middleware(request: Request, next: Next) -> Response {
+    let is_relay = is_relay_path(request.uri().path());
+    let mut response = next.run(request).await;
+    if is_relay {
+        let headers = response.headers_mut();
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    }
+    response
+}
+
+fn oauth_error(status: StatusCode, error: &str, description: impl Into<String>) -> Response {
+    let body = json!({"error": error, "error_description": description.into()});
+    (status, Json(body)).into_response()
+}
+
+/// Return the `Basic` credentials to relay, or why the request must be refused.
+///
+/// Reasons are fixed strings: they are logged and must never carry credentials.
+fn relayed_credentials(headers: &HeaderMap) -> Result<Option<HeaderValue>, &'static str> {
+    // A proof is bound to the URI it was made for (RFC 9449 §4.3), so it cannot be
+    // relayed. Dropping it would silently downgrade the request to a bearer one.
+    if headers.contains_key("dpop") {
+        return Err("DPoP is not supported here; call the identity provider directly");
+    }
+
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let Some(value) = values.next() else {
+        return Ok(None);
     };
-    let realm = config.keycloak_realm.as_deref().unwrap_or("stoa");
-    let par_url = format!(
-        "{}/realms/{}/protocol/openid-connect/ext/par/request",
-        keycloak_url, realm
+    if values.next().is_some() {
+        return Err("Multiple Authorization values are not allowed");
+    }
+
+    let (scheme, credentials) = value
+        .to_str()
+        .ok()
+        .and_then(|v| v.split_once(' '))
+        .ok_or("Malformed Authorization header")?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return Err("Only the Basic authorization scheme is supported");
+    }
+    // A comma would be a list of values joined by an intermediary.
+    let credentials = credentials.trim_matches(' ');
+    if credentials.is_empty() || credentials.contains([' ', '\t', ',']) {
+        return Err("Malformed Authorization header");
+    }
+
+    let mut value = value.clone();
+    value.set_sensitive(true);
+    Ok(Some(value))
+}
+
+/// Whether the form authenticates the client. Parameters without a value count as
+/// omitted (RFC 6749 §3.2).
+fn has_body_credentials(body: &[u8]) -> bool {
+    form_urlencoded::parse(body).any(|(name, value)| {
+        !value.is_empty()
+            && matches!(
+                name.as_ref(),
+                "client_secret" | "client_assertion" | "client_assertion_type"
+            )
+    })
+}
+
+/// Validate client authentication, then forward the request to Keycloak.
+async fn relay_client_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    body: Result<Bytes, BytesRejection>,
+    relay: &Relay,
+) -> Response {
+    let config = &state.config;
+    let operation = relay.operation;
+
+    let refuse = |reason: &'static str| {
+        warn!(operation, reason, "Client authentication refused");
+        oauth_error(StatusCode::BAD_REQUEST, "invalid_request", reason)
+    };
+
+    // Headers first: a forbidden one is refused the same way whatever the body.
+    let authorization = match relayed_credentials(headers) {
+        Ok(authorization) => authorization,
+        Err(reason) => return refuse(reason),
+    };
+    let body = match body {
+        Ok(body) => body,
+        Err(rejection) => return rejection.into_response(),
+    };
+    // One authentication method per request (RFC 6749 §2.3).
+    if authorization.is_some() && has_body_credentials(&body) {
+        return refuse("Multiple client authentication methods are not allowed");
+    }
+
+    // RFC 7523: parse early for format validation + observability; Keycloak handles
+    // signature verification.
+    if relay.check_assertion {
+        match client_auth::parse_client_assertion(&body) {
+            Ok(Some(_)) => info!(
+                auth_method = "private_key_jwt",
+                "Token request using JWT Bearer client authentication (RFC 7523)"
+            ),
+            Ok(None) => debug!("Token request using standard client authentication"),
+            Err(e) => {
+                // The error can quote request parameters: return it, do not log it.
+                warn!("Invalid client_assertion in token request");
+                return oauth_error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_client",
+                    format!("Client assertion validation failed: {e}"),
+                );
+            }
+        }
+    }
+
+    let Some(keycloak_url) = config.keycloak_backend_url() else {
+        warn!(operation, "Keycloak URL not configured — cannot proxy");
+        return oauth_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "server_error",
+            "Identity provider not configured",
+        );
+    };
+    let url = format!(
+        "{}/realms/{}/protocol/openid-connect/{}",
+        keycloak_url.trim_end_matches('/'),
+        config.keycloak_realm.as_deref().unwrap_or("stoa"),
+        relay.path
     );
 
-    debug!(url = %par_url, "Proxying PAR request to Keycloak");
-
-    let client = state.http_client.clone();
-    let via_value = build_via_value();
+    debug!(operation, url = %url, "Proxying request to Keycloak");
 
     let content_type = headers
-        .get("content-type")
+        .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/x-www-form-urlencoded")
-        .to_string();
+        .unwrap_or("application/x-www-form-urlencoded");
+    let mut request = state
+        .http_client
+        .post(&url)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::VIA, build_via_value())
+        .body(body);
+    if let Some(authorization) = authorization {
+        request = request.header(header::AUTHORIZATION, authorization);
+    }
 
-    let result = with_keycloak_resilience(&state.circuit_breakers, "oauth-par", || {
-        let c = client.clone();
-        let url = par_url.clone();
-        let ct = content_type.clone();
-        let b = body.clone();
-        let via = via_value;
+    // Wrap the Keycloak call with circuit breaker + retry
+    let result = with_keycloak_resilience(&state.circuit_breakers, operation, || {
+        // Always `Some`: only streaming bodies cannot be cloned.
+        let attempt = request.try_clone();
         async move {
-            c.post(&url)
-                .header("content-type", ct)
-                .header("Via", via)
-                .body(b.to_vec())
+            attempt
+                .ok_or("request cannot be replayed")?
                 .send()
                 .await
                 .map_err(|e| e.to_string())
@@ -201,37 +248,32 @@ pub async fn par_proxy(State(state): State<AppState>, headers: HeaderMap, body: 
     })
     .await;
 
-    match result {
-        Ok(resp) => {
-            let status = resp.status();
-            let resp_content_type = resp
-                .headers()
-                .get("content-type")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("application/json")
-                .to_string();
-            let body = resp.bytes().await.unwrap_or_default();
-
-            info!(
-                status = %status,
-                "PAR proxy response from Keycloak"
-            );
-
-            let mut response = (status, body).into_response();
-            if let Ok(ct_val) = resp_content_type.parse() {
-                response.headers_mut().insert("content-type", ct_val);
-            }
-            response
-        }
+    let upstream = match result {
+        Ok(upstream) => upstream,
         Err((status, msg)) => {
-            error!(error = %msg, "PAR proxy failed");
-            (
-                status,
-                Json(json!({"error": "server_error", "error_description": msg})),
-            )
-                .into_response()
+            error!(operation, error = %msg, "Request to Keycloak failed");
+            return oauth_error(status, "server_error", msg);
         }
+    };
+
+    let status = upstream.status();
+    info!(operation, status = %status, "Response from Keycloak");
+
+    let upstream_headers = upstream.headers().clone();
+    let body = upstream.bytes().await.unwrap_or_default();
+    let mut response = (status, body).into_response();
+    let response_headers = response.headers_mut();
+    response_headers.insert(
+        header::CONTENT_TYPE,
+        upstream_headers
+            .get(header::CONTENT_TYPE)
+            .cloned()
+            .unwrap_or_else(|| HeaderValue::from_static("application/json")),
+    );
+    for challenge in upstream_headers.get_all(header::WWW_AUTHENTICATE) {
+        response_headers.append(header::WWW_AUTHENTICATE, challenge.clone());
     }
+    response
 }
 
 /// POST /oauth/register

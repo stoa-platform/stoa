@@ -208,9 +208,11 @@ pub struct ClientAssertion {
 
 /// Parse `client_assertion` and `client_assertion_type` from a form-encoded body.
 /// Returns `None` if neither parameter is present (client is not using JWT auth).
+/// Parameters without a value count as omitted (RFC 6749 §3.2).
 /// Returns `Err` if parameters are partially present or invalid type.
 pub fn parse_client_assertion(body: &[u8]) -> Result<Option<ClientAssertion>, ClientAuthError> {
     let params: Vec<(String, String)> = form_urlencoded::parse(body)
+        .filter(|(_, v)| !v.is_empty())
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
 
@@ -496,6 +498,16 @@ AQIDAQAB
         let body = b"grant_type=authorization_code&code=abc";
         let result = parse_client_assertion(body).unwrap();
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn test_parse_empty_params_count_as_omitted() {
+        let result = parse_client_assertion(b"client_assertion=&client_assertion_type=");
+        assert!(result.unwrap().is_none());
+
+        let body = format!("client_assertion=&client_assertion_type={JWT_BEARER_ASSERTION_TYPE}");
+        let result = parse_client_assertion(body.as_bytes());
+        assert!(matches!(result, Err(ClientAuthError::MissingAssertion)));
     }
 
     #[test]

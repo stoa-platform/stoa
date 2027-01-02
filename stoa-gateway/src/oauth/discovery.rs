@@ -96,8 +96,7 @@ pub async fn authorization_server_metadata(State(state): State<AppState>) -> Jso
         "token_endpoint_auth_methods_supported": [
             "none",
             "client_secret_basic",
-            "client_secret_post",
-            "private_key_jwt"
+            "client_secret_post"
         ],
         "code_challenge_methods_supported": ["S256"],
         "subject_types_supported": ["public"],
@@ -270,11 +269,11 @@ mod tests {
             meta["pushed_authorization_request_endpoint"],
             "https://gw.test/oauth/par"
         );
-        // FAPI 2.0: private_key_jwt supported
-        let auth_methods = meta["token_endpoint_auth_methods_supported"]
-            .as_array()
-            .unwrap();
-        assert!(auth_methods.iter().any(|v| v == "private_key_jwt"));
+        // RFC 8414 §2: private_key_jwt would require the signing algorithm list
+        assert_eq!(
+            meta["token_endpoint_auth_methods_supported"],
+            json!(["none", "client_secret_basic", "client_secret_post"])
+        );
         // PAR not required by default (dual-mode transition)
         assert_eq!(meta["require_pushed_authorization_requests"], false);
     }

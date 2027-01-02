@@ -1846,6 +1846,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn regression_ready_requires_the_canonical_oidc_issuer() {
+        let server = MockServer::start().await;
+        let state = AppState::new(config::Config {
+            environment: config::Environment::Dev,
+            control_plane_url: None,
+            policy_boot_tenants: Vec::new(),
+            quota_enforcement_enabled: false,
+            keycloak_url: Some("https://issuer.example".into()),
+            keycloak_internal_url: Some(server.uri()),
+            keycloak_realm: Some("stoa".into()),
+            ..config::Config::default()
+        });
+        for (scheme, status, expected) in [
+            (
+                "http",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "NOT READY: OIDC provider unreachable",
+            ),
+            ("https", StatusCode::OK, "READY"),
+        ] {
+            server.reset().await;
+            Mock::given(path("/realms/stoa/.well-known/openid-configuration"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "issuer": format!("{scheme}://issuer.example/realms/stoa"),
+                    "authorization_endpoint": "https://issuer.example/auth",
+                    "token_endpoint": "https://issuer.example/token",
+                    "jwks_uri": "https://issuer.example/jwks"
+                })))
+                .mount(&server)
+                .await;
+            let response = ready(axum::extract::State(state.clone())).await;
+            assert_eq!(response.status(), status, "{scheme}");
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(&body[..], expected.as_bytes(), "{scheme}");
+        }
+    }
+
+    #[tokio::test]
     async fn ready_fails_closed_in_regulated_profiles_without_control_plane() {
         use std::io::Write;
         let mut policy_file = tempfile::NamedTempFile::new().expect("temp policy file");

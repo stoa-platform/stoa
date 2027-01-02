@@ -171,32 +171,42 @@ async fn test_mcp_rest_tools_invoke_no_validator_unknown() {
 // OAuth Discovery endpoints (RFC 9728 / 8414)
 // ========================================================================
 
+/// The advertised authorization server is the `iss` the gateway accepts.
 #[tokio::test]
-async fn test_oauth_protected_resource_metadata() {
-    let app = TestApp::new();
+async fn test_oauth_protected_resource_advertises_accepted_issuer() {
+    use base64::Engine;
+
+    let app = TestApp::with_mcp_auth().await;
     let (status, body) = app.get("/.well-known/oauth-protected-resource").await;
     assert_eq!(status, StatusCode::OK);
-    let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
-    // RFC 9728: must have resource field
-    assert!(json.get("resource").is_some());
-}
+    let metadata: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
 
-#[tokio::test]
-async fn test_oauth_authorization_server_metadata() {
-    let app = TestApp::new();
-    let (status, body) = app.get("/.well-known/oauth-authorization-server").await;
+    let token = app.mcp_token();
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(token.split('.').nth(1).expect("JWT payload"))
+        .expect("base64url payload");
+    let claims: serde_json::Value = serde_json::from_slice(&payload).expect("JSON claims");
+    assert_eq!(
+        metadata["authorization_servers"],
+        serde_json::json!([claims["iss"]])
+    );
+
+    let (status, _) = app
+        .post_json_with_bearer("/mcp/tools/list", "{}", token)
+        .await;
     assert_eq!(status, StatusCode::OK);
-    let json: serde_json::Value = serde_json::from_str(&body).expect("valid JSON");
-    // RFC 8414: must have issuer
-    assert!(json.get("issuer").is_some());
 }
 
 #[tokio::test]
-async fn test_openid_configuration_requires_keycloak() {
-    // Without Keycloak URL configured, OIDC discovery returns 503
-    let app = TestApp::new();
-    let (status, _body) = app.get("/.well-known/openid-configuration").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+async fn test_gateway_root_serves_no_authorization_server_metadata() {
+    let app = TestApp::with_mcp_auth().await;
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+    ] {
+        let (status, _) = app.get(path).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+    }
 }
 
 #[tokio::test]

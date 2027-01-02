@@ -40,6 +40,15 @@ def format_latency(ms_str: str) -> str:
     return f"{ms:.0f}ms"
 
 
+def escape_endpoint_name(name: str) -> str:
+    """Escape endpoint names for Markdown tables."""
+    name = name.replace("|", r"\|")
+    name = name.replace("\r\n", " ")
+    name = name.replace("\n", " ")
+    name = name.replace("\r", " ")
+    return name
+
+
 def generate_report(csv_prefix: str) -> str:
     """Generate markdown report from locust CSV files."""
     rows = load_stats(csv_prefix)
@@ -73,7 +82,8 @@ def generate_report(csv_prefix: str) -> str:
         with contextlib.suppress(ValueError):
             rps = f"{float(rps):.1f}"
 
-        lines.append(f"| {name} | {req_count} | {fail_count} | {median} | {p95} | {p99} | {avg} | {rps} |")
+        display_name = escape_endpoint_name(name)
+        lines.append(f"| {display_name} | {req_count} | {fail_count} | {median} | {p95} | {p99} | {avg} | {rps} |")
 
     lines.append("")
 
@@ -116,7 +126,8 @@ def generate_report(csv_prefix: str) -> str:
         for key, threshold_ms in THRESHOLDS.items():
             if key.replace("_", "/") in name.lower() or key in name.lower():
                 status = "PASS" if p95_val <= threshold_ms else "FAIL"
-                violations.append(f"| {name} | {p95_val:.0f}ms | {threshold_ms}ms | {status} |")
+                display_name = escape_endpoint_name(name)
+                violations.append(f"| {display_name} | {p95_val:.0f}ms | {threshold_ms}ms | {status} |")
                 break
 
     if violations:

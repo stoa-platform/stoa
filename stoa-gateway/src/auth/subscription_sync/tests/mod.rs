@@ -13,10 +13,13 @@ const URL: &str =
 const KEY: &str = "gateway-key";
 
 /// A snapshot produced now, with or without its only client.
+/// `pull` reads the real clock, so the frozen expiry of the vector cannot be used here.
 fn snapshot(generation: u64, with_client: bool) -> Vec<u8> {
+    let now = Utc::now();
     let mut value = vector();
     value["generation"] = generation.into();
-    value["generated_at"] = json!(Utc::now());
+    value["generated_at"] = json!(now);
+    value["subscriptions"][0]["expires_at"] = json!(now + chrono::Duration::days(365));
     if !with_client {
         value["subscriptions"] = json!([]);
     }

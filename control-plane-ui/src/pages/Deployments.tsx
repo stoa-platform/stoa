@@ -623,43 +623,31 @@ function DeploymentHistoryTab() {
     [expandedId, deployments, loadHistoricalLogs]
   );
 
+  const [requestingRollback, setRequestingRollback] = useState(false);
   const handleRollback = useCallback(
-    async (deploymentId: string, apiName: string, apiId: string) => {
-      // Load previous successful versions for version selector
-      let versions: Deployment[] = [];
-      try {
-        const result = await apiService.listDeployments(selectedTenant, {
-          api_id: apiId,
-          status: 'success',
-          page: 1,
-          page_size: 10,
-        });
-        versions = result.items.filter((d) => d.id !== deploymentId);
-        // versions available for future version-selector UI
-      } catch {
-        // Fallback: rollback without version selection
-      }
-
-      const targetLabel =
-        versions.length > 0
-          ? `Select a version to rollback "${apiName}" to, or confirm to use the previous version.`
-          : `Are you sure you want to rollback the deployment for "${apiName}"? This will restore the previous version.`;
-
+    async (deployment: Deployment) => {
+      const { id, api_name: apiName, environment } = deployment;
       const confirmed = await confirm({
         title: 'Rollback Deployment',
-        message: targetLabel,
-        confirmLabel: 'Rollback',
+        message: `Request a rollback for "${apiName}" in ${environment}? The server selects the latest successful version in this environment, which may be the current version.`,
+        confirmLabel: 'Request rollback',
         variant: 'warning',
       });
       if (!confirmed) return;
 
+      setRequestingRollback(true);
       try {
-        await apiService.rollbackDeployment(selectedTenant, deploymentId);
-        toast.success(`Deployment for ${apiName} rolled back successfully`);
-        loadDeploymentsRef();
+        await apiService.rollbackDeployment(selectedTenant, id);
       } catch (err: unknown) {
-        toast.error(err instanceof Error ? err.message : 'Failed to rollback deployment');
+        toast.error(err instanceof Error ? err.message : 'Failed to request rollback');
+        return;
+      } finally {
+        setRequestingRollback(false);
       }
+      toast.success(
+        `Rollback requested for ${apiName} in ${environment}. Check deployment history for progress.`
+      );
+      void loadDeploymentsRef();
     },
     [selectedTenant, confirm, toast, loadDeploymentsRef]
   );
@@ -885,10 +873,9 @@ function DeploymentHistoryTab() {
                     <div className="text-sm" onClick={(e) => e.stopPropagation()}>
                       {canDeploy && deployment.status === 'success' && (
                         <button
-                          onClick={() =>
-                            handleRollback(deployment.id, deployment.api_name, deployment.api_id)
-                          }
-                          className="text-orange-600 hover:text-orange-800 dark:text-orange-400 dark:hover:text-orange-300"
+                          disabled={requestingRollback}
+                          onClick={() => handleRollback(deployment)}
+                          className="text-orange-600 hover:text-orange-800 dark:text-orange-400 dark:hover:text-orange-300 disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           Rollback
                         </button>

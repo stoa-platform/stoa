@@ -20,7 +20,7 @@ postgresql:
       size: 5Gi
 
 # Keycloak replicas — REFERENCE ONLY (managed by stoa-infra charts/keycloak/)
-# Clustering (JGroups DNS_PING) enabled when replicas > 1 (CAB-1956)
+# Clustering (JGroups DNS_PING) enabled when replicas > 1
 keycloak:
   replicas: 2
 
@@ -40,7 +40,10 @@ stoaGateway:
   enabled: true
   replicas: 2
   mode: edge-mcp
-  keycloakUrl: "https://staging-auth.gostoa.dev"
+  keycloakUrl: "https://auth.gostoa.dev"
+  extraEnv:
+    - name: STOA_GATEWAY_EXTERNAL_URL
+      value: "https://staging-gw-k3s.gostoa.dev"
   logLevel: info
   policies:
     enabled: true

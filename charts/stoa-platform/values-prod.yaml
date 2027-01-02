@@ -21,7 +21,7 @@ postgresql:
     replicaCount: 1
 
 # Keycloak replicas — REFERENCE ONLY (managed by stoa-infra charts/keycloak/)
-# Clustering (JGroups DNS_PING) enabled when replicas > 1 (CAB-1956)
+# Clustering (JGroups DNS_PING) enabled when replicas > 1
 keycloak:
   replicas: 3
 
@@ -52,6 +52,9 @@ stoaGateway:
   replicas: 3
   mode: edge-mcp
   keycloakUrl: "https://auth.gostoa.dev"
+  extraEnv:
+    - name: STOA_GATEWAY_EXTERNAL_URL
+      value: "https://mcp.gostoa.dev"
   logLevel: info
   otelEndpoint: "http://stoa-alloy-otlp.stoa-monitoring:4317"
   policies:

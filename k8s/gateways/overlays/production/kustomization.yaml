@@ -22,6 +22,11 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/env/-
         value:
+          name: STOA_GATEWAY_EXTERNAL_URL
+          value: "https://mcp.gostoa.dev"
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
           name: STOA_GATEWAY_PUBLIC_URL
           value: "https://mcp.gostoa.dev"
       - op: add

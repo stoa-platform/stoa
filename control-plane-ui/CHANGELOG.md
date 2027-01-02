@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.20.1](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.20.0...control-plane-ui-v1.20.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **ui:** serve the logs page through the Console router ([1fcc43a](https://github.com/stoa-platform/stoa/commit/1fcc43a41b9a972345c86bc0ff421052387d3e89))
+
 ## [1.20.0](https://github.com/stoa-platform/stoa/compare/control-plane-ui-v1.19.3...control-plane-ui-v1.20.0) (2027-01-01)
 
 

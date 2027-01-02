@@ -39,6 +39,9 @@ stoaGateway:
   replicas: 1
   mode: edge-mcp
   keycloakUrl: "https://auth.gostoa.dev"
+  extraEnv:
+    - name: STOA_GATEWAY_EXTERNAL_URL
+      value: "https://dev-gw-k3s.gostoa.dev"
   logLevel: debug
   policies:
     enabled: true

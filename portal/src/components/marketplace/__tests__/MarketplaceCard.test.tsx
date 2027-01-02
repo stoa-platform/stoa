@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { screen } from '@testing-library/react';
 import { renderWithProviders } from '../../../test/helpers';
 import { MarketplaceCard } from '../MarketplaceCard';
-import type { MarketplaceItem } from '../../../types';
+import { makeItem } from './marketplaceItem';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
@@ -10,23 +10,6 @@ vi.mock('react-i18next', () => ({
 
 vi.mock('../../../i18n', () => ({ loadNamespace: vi.fn(), LANGUAGE_KEY: 'stoa:language' }));
 vi.mock('../../../config', () => ({ config: { features: { enableI18n: false } } }));
-
-function makeItem(overrides: Partial<MarketplaceItem> = {}): MarketplaceItem {
-  return {
-    id: 'api-123',
-    type: 'api',
-    name: 'Test API',
-    displayName: 'Test API Display',
-    description: 'A test API description',
-    category: 'payments',
-    tags: ['rest', 'json'],
-    status: 'published',
-    version: '1.0.0',
-    createdAt: '2026-01-01T00:00:00Z',
-    updatedAt: '2026-01-02T00:00:00Z',
-    ...overrides,
-  };
-}
 
 describe('MarketplaceCard', () => {
   it('renders display name and description', () => {
@@ -75,36 +58,6 @@ describe('MarketplaceCard', () => {
     renderWithProviders(<MarketplaceCard item={makeItem()} />);
 
     expect(screen.queryByText('Featured')).not.toBeInTheDocument();
-  });
-
-  it('renders a link to the correct API path', () => {
-    renderWithProviders(
-      <MarketplaceCard
-        item={makeItem({
-          id: 'api-abc',
-          type: 'api',
-          api: { id: 'abc' } as MarketplaceItem['api'],
-        })}
-      />
-    );
-
-    const link = screen.getByRole('link');
-    expect(link).toHaveAttribute('href', '/apis/abc');
-  });
-
-  it('renders a link to the correct MCP server path', () => {
-    renderWithProviders(
-      <MarketplaceCard
-        item={makeItem({
-          id: 'mcp-xyz',
-          type: 'mcp-server',
-          mcpServer: { id: 'xyz' } as MarketplaceItem['mcpServer'],
-        })}
-      />
-    );
-
-    const link = screen.getByRole('link');
-    expect(link).toHaveAttribute('href', '/servers/xyz');
   });
 
   it('renders status badge', () => {

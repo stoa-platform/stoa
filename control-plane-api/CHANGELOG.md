@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.30.1](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.30.0...control-plane-api-v1.30.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **monitoring:** preserve empty route searches and verify live tenant traffic ([7560fa6](https://github.com/stoa-platform/stoa/commit/7560fa6fd165ea356a446755f403833f3b8ebe3a))
+
 ## [1.30.0](https://github.com/stoa-platform/stoa/compare/control-plane-api-v1.29.0...control-plane-api-v1.30.0) (2027-01-01)
 
 

@@ -176,8 +176,10 @@ pub struct Config {
 
     // === Gateway ===
     /// Public-facing URL of this gateway (for OAuth discovery endpoints).
-    /// Env: STOA_GATEWAY_EXTERNAL_URL. Default: http://localhost:8080
-    #[serde(default = "default_gateway_external_url")]
+    /// Absolute https URL, optionally with a path prefix, without credentials,
+    /// query or fragment. OAuth discovery answers 503 while it is unset or invalid.
+    /// Env: STOA_GATEWAY_EXTERNAL_URL. No default.
+    #[serde(default)]
     pub gateway_external_url: Option<String>,
 
     // === Control Plane ===

@@ -447,7 +447,10 @@ pub async fn jwt_required(
 ) -> Response {
     if state.jwt_validator.is_none() {
         warn!("JWT validator not configured — protected route denied");
-        return mcp_auth_challenge("Bearer", "JWT authentication unavailable");
+        return mcp_auth_challenge(
+            r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#,
+            "JWT authentication unavailable",
+        );
     }
     mcp_jwt_required(State(state), request, next).await
 }

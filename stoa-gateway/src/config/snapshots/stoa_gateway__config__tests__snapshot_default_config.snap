@@ -29,7 +29,7 @@ expression: "Config::default()"
   "keycloak_client_key_path": null,
   "keycloak_client_key_id": null,
   "service_token_max_ttl_secs": 300,
-  "gateway_external_url": "http://localhost:8080",
+  "gateway_external_url": null,
   "control_plane_url": null,
   "standalone": false,
   "contract_require_precondition": true,

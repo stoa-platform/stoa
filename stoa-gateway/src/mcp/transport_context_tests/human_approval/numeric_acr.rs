@@ -4,8 +4,24 @@ use crate::auth::jwt::tests::mcp_test_mint_preserving_nulls;
 const REST: &str = "/mcp/tools/call";
 const INVOKE: &str = "/mcp/v1/tools/invoke";
 const METADATA: &str = r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#;
-pub(super) const INVALID: &str =
-    r#"Bearer error="invalid_token", resource_metadata="/.well-known/oauth-protected-resource""#;
+
+/// Challenge leaving the router: an MCP path points to its own document, any other to the root.
+fn metadata(uri: &str) -> String {
+    let path = uri.split('?').next().unwrap();
+    let path = if path.starts_with("/mcp") { path } else { "" };
+    format!(
+        r#"Bearer resource_metadata="https://localhost:8080/.well-known/oauth-protected-resource{path}""#
+    )
+}
+
+pub(super) fn invalid_token(uri: &str) -> String {
+    metadata(uri).replacen("Bearer ", r#"Bearer error="invalid_token", "#, 1)
+}
+
+/// A step-up challenge keeps its parameters and gains the metadata URL.
+pub(super) fn step_up(challenge: &str, uri: &str) -> String {
+    metadata(uri).replacen("Bearer ", &format!("{challenge}, "), 1)
+}
 
 fn fresh(acr: Value) -> Value {
     json!({"acr":acr,"auth_time":chrono::Utc::now().timestamp()})
@@ -63,7 +79,7 @@ async fn strict_refusal(
     assert_eq!(h["content-type"], "application/json");
     assert!(!h.contains_key("mcp-session-id"));
     if rpc {
-        assert_eq!(h["www-authenticate"], METADATA);
+        assert_eq!(h["www-authenticate"], metadata(uri));
         assert_eq!(
             b,
             json!({"jsonrpc":"2.0","id":body["id"],"error":{"code":-32001,"message":"Invalid token"}})
@@ -72,9 +88,9 @@ async fn strict_refusal(
         assert_eq!(
             h["www-authenticate"],
             if uri.starts_with("/mcp/sse") {
-                METADATA
+                metadata(uri)
             } else {
-                INVALID
+                invalid_token(uri)
             }
         );
         assert_eq!(b, json!({"error":"unauthorized","message":rest_message}));
@@ -205,7 +221,7 @@ async fn regression_numeric_acr_admin_strong_auth() {
     }
 }
 
-const FULL: &str =
+pub(super) const FULL: &str =
     r#"Bearer error="insufficient_user_authentication", acr_values="2", max_age="300""#;
 const AGE: &str = r#"Bearer error="insufficient_user_authentication", max_age="300""#;
 const LEVEL: &str = r#"Bearer error="insufficient_user_authentication", acr_values="2""#;
@@ -229,7 +245,7 @@ async fn expect_challenge(f: &Fixture, claims: Value, expected: &str, session: O
         }
         let (status, h, b) = send_raw(f, req, &body).await;
         assert_eq!(status, 401, "{uri} {b}");
-        assert_eq!(h["www-authenticate"], expected, "{uri}");
+        assert_eq!(h["www-authenticate"], step_up(expected, uri), "{uri}");
         assert_eq!(h["content-type"], "application/json");
         let record = new_record(dir, &mut seen, &h);
         assert_eq!(record["reason"], "step_up_required");
@@ -411,14 +427,14 @@ async fn regression_numeric_acr_no_replay() {
     let req = request(REST, &bad).header("Idempotency-Key", "invalid key");
     let (status, headers, _) = send_raw(&f, req, &rpc_call("echo_tool")["params"]).await;
     assert_eq!(status, 401);
-    assert_eq!(headers["www-authenticate"], FULL);
+    assert_eq!(headers["www-authenticate"], step_up(FULL, REST));
     for token in [&bad, &good, &bad, &good] {
         for (uri, body) in calls("echo_tool") {
             let req = request(uri, token).header("Idempotency-Key", "same-key");
             let (code, h, b) = send_raw(&f, req, &body).await;
             if token == &bad {
                 assert_eq!(code, 401);
-                assert_eq!(h["www-authenticate"], FULL);
+                assert_eq!(h["www-authenticate"], step_up(FULL, uri));
             } else {
                 assert_eq!(code, 200, "{b}");
                 assert!(b.get("result").unwrap_or(&b)["content"].is_array());
@@ -452,7 +468,11 @@ async fn regression_numeric_acr_sender_constraints() {
             assert_eq!(status, 401);
             assert_eq!(
                 h["www-authenticate"],
-                if uri == "/mcp" { METADATA } else { INVALID }
+                if uri == "/mcp" {
+                    metadata(uri)
+                } else {
+                    invalid_token(uri)
+                }
             );
         }
         for (value, challenge) in [
@@ -471,11 +491,11 @@ async fn regression_numeric_acr_sender_constraints() {
             let (status, h, b) = send_raw(&f, req, &body).await;
             assert_eq!(status, 401);
             if challenge {
-                assert_eq!(h["www-authenticate"], FULL, "{uri} {b}");
+                assert_eq!(h["www-authenticate"], step_up(FULL, uri), "{uri} {b}");
             } else if uri == "/mcp" {
-                assert_eq!(h["www-authenticate"], METADATA);
+                assert_eq!(h["www-authenticate"], metadata(uri));
             } else {
-                assert_eq!(h["www-authenticate"], INVALID);
+                assert_eq!(h["www-authenticate"], invalid_token(uri));
                 assert_eq!(b, json!({"error":"unauthorized","message":"Invalid token"}));
             }
         }
@@ -591,7 +611,7 @@ async fn regression_numeric_acr_admin_step_up() {
         let (status, h, _) =
             post_raw(&f, REST, Some(&token), &rpc_call("echo_tool")["params"]).await;
         assert_eq!(status, 401);
-        assert_eq!(h["www-authenticate"], LEVEL);
+        assert_eq!(h["www-authenticate"], step_up(LEVEL, REST));
         assert_eq!(
             f.state
                 .quota_manager
@@ -718,7 +738,10 @@ async fn regression_numeric_acr_admin_http() {
             if enabled {
                 assert_eq!(
                     parts.headers["www-authenticate"],
-                    r#"Bearer error="insufficient_user_authentication""#
+                    step_up(
+                        r#"Bearer error="insufficient_user_authentication""#,
+                        "/admin/health"
+                    )
                 );
                 assert_eq!(
                     bytes,
@@ -754,7 +777,7 @@ async fn regression_numeric_acr_semantic_cache() {
     for (uri, body) in calls("echo_tool") {
         let (status, h, _) = post_raw(&f, uri, Some(&bad), &body).await;
         assert_eq!(status, 401);
-        assert_eq!(h["www-authenticate"], AGE);
+        assert_eq!(h["www-authenticate"], step_up(AGE, uri));
     }
     assert_eq!((cache.stats().hits, cache.stats().misses), (0, 0));
     let good = f.token(fresh(json!("2")));
@@ -826,11 +849,15 @@ async fn regression_numeric_acr_mtls() {
             let (code, h, b) = send_raw(&f, req, &body).await;
             assert_eq!(code, 401, "{uri} {b}");
             if cert == Some("ab") {
-                assert_eq!(h["www-authenticate"], FULL);
+                assert_eq!(h["www-authenticate"], step_up(FULL, uri));
             } else {
                 assert_eq!(
                     h["www-authenticate"],
-                    if uri == "/mcp" { METADATA } else { INVALID }
+                    if uri == "/mcp" {
+                        metadata(uri)
+                    } else {
+                        invalid_token(uri)
+                    }
                 );
             }
         }

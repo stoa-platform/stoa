@@ -5,12 +5,12 @@ expression: json
 ---
 {
   "authorization_servers": [
-    "http://localhost:8080"
+    "https://localhost:8080"
   ],
   "bearer_methods_supported": [
     "header"
   ],
-  "resource": "http://localhost:8080",
+  "resource": "https://localhost:8080",
   "scopes_supported": [
     "openid",
     "profile",

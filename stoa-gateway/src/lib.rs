@@ -201,6 +201,16 @@ pub fn build_router(state: AppState) -> Router {
                     "/.well-known/oauth-protected-resource",
                     get(oauth::discovery::protected_resource_metadata),
                 )
+                // One document per MCP resource, 404 for anything else. The wildcard
+                // needs a non-empty tail, so the bare slash has its own route.
+                .route(
+                    "/.well-known/oauth-protected-resource/",
+                    get(oauth::discovery::mcp_resource_metadata),
+                )
+                .route(
+                    "/.well-known/oauth-protected-resource/*path",
+                    get(oauth::discovery::mcp_resource_metadata),
+                )
                 .route(
                     "/.well-known/oauth-authorization-server",
                     get(oauth::discovery::authorization_server_metadata),
@@ -366,10 +376,15 @@ pub fn build_router(state: AppState) -> Router {
             // Identity bootstrap precedes the edge policies whatever
             // api_proxy.require_auth says; see api_proxy_jwt_required.
             let protected_proxy = edge_policies(proxy_routes, true).layer(proxy_auth);
+            let challenges = axum::middleware::from_fn_with_state(
+                std::sync::Arc::new(state.config.clone()),
+                oauth::discovery::absolute_resource_metadata,
+            );
             edge_policies(edge_base, false)
                 .merge(protected_mcp)
                 .merge(protected_a2a)
                 .merge(protected_proxy)
+                .layer(challenges)
                 .with_state(state)
         }
         GatewayMode::Sidecar => {

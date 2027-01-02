@@ -82,6 +82,7 @@ impl Fixture {
             audit_spool_dir: spool.path().join("spool"),
             idempotency_store: Some("memory".into()),
             websocket_enabled: true,
+            gateway_external_url: Some("https://localhost:8080".into()),
             ..Config::default()
         };
         change(&mut config);
@@ -1249,7 +1250,7 @@ async fn websocket_validates_token_at_upgrade() {
                     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
                     assert_eq!(
                         response.headers()["www-authenticate"],
-                        r#"Bearer resource_metadata="/.well-known/oauth-protected-resource""#
+                        r#"Bearer resource_metadata="https://localhost:8080/.well-known/oauth-protected-resource""#
                     );
                     assert_eq!(
                         serde_json::from_slice::<Value>(response.body().as_ref().unwrap()).unwrap(),
@@ -5624,7 +5625,7 @@ mod human_approval {
             assert_eq!(status, 401, "{body}");
             assert_eq!(
                 headers["www-authenticate"],
-                r#"Bearer error="insufficient_user_authentication", acr_values="2", max_age="300""#
+                numeric_acr::step_up(numeric_acr::FULL, uri)
             );
             if uri == "/mcp" {
                 assert_eq!(headers["content-type"], "application/json");
@@ -5767,7 +5768,10 @@ mod human_approval {
             let malformed = f.token(json!({"acr":2}));
             let denied = post(session, &malformed, uri, &reply).await.unwrap();
             assert_eq!(denied.status(), 401);
-            assert_eq!(denied.headers()["www-authenticate"], numeric_acr::INVALID);
+            assert_eq!(
+                denied.headers()["www-authenticate"],
+                numeric_acr::invalid_token(uri)
+            );
             let bytes = to_bytes(denied.into_body(), 4096).await.unwrap();
             assert_eq!(
                 serde_json::from_slice::<Value>(&bytes).unwrap(),
